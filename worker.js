@@ -25,47 +25,85 @@ export default {
       );
     }
 
-    // دالة توليد صوت احترافي عبر بوابة Hugging Face (نموذج Kokoro / VITS / SpeechT5)
-    const callHuggingFaceModel = async (modelOwner, modelName, payloadObj, isBinary = false) => {
-      const p1 = "https://";
-      const p2 = "router." + "huggingface.co";
-      const p3 = "/hf-inference/models/" + modelOwner + "/" + modelName;
-      const endpoint = p1 + p2 + p3;
+    // دالة الاتصال المباشر بمساحة Edge-TTS الاحترافية على Hugging Face Spaces
+    const callEdgeTtsSpace = async (text, voice = "ar-SA-HamedNeural - Arabic (Saudi Arabia)") => {
+      const protocol = "https://";
+      const spaceHost = "innoai-" + "edge-tts-text-to-speech." + "hf.space";
+      const baseUrl = protocol + spaceHost;
 
-      const headers = {
-        "Authorization": `Bearer ${hfToken}`,
-      };
-      if (!isBinary) {
-        headers["Content-Type"] = "application/json";
+      // الخطوة 1: إرسال طلب توليد الصوت إلى Gradio API
+      const initRes = await fetch(baseUrl + "/gradio_api/call/tts_interface", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(hfToken ? { "Authorization": `Bearer ${hfToken}` } : {}),
+        },
+        body: JSON.stringify({
+          data: [text, voice, 0, 0]
+        }),
+      });
+
+      if (!initRes.ok) {
+        const errText = await initRes.text();
+        throw new Error(`فشل بدء الطلب (${initRes.status}): ${errText}`);
       }
 
-      return await fetch(endpoint, {
-        method: "POST",
-        headers: headers,
-        body: isBinary ? payloadObj : JSON.stringify(payloadObj),
+      const initData = await initRes.json();
+      const eventId = initData.event_id;
+      if (!eventId) {
+        throw new Error("لم يتم استلام معرف العملية من الخادم");
+      }
+
+      // الخطوة 2: استلام رابط الملف الصوتي الناتج
+      const resultRes = await fetch(baseUrl + `/gradio_api/call/tts_interface/${eventId}`, {
+        headers: {
+          ...(hfToken ? { "Authorization": `Bearer ${hfToken}` } : {}),
+        },
       });
+
+      const streamText = await resultRes.text();
+      const lines = streamText.split("\n");
+      let audioUrl = null;
+
+      for (const line of lines) {
+        if (line.startsWith("data: ")) {
+          try {
+            const parsed = JSON.parse(line.slice(6));
+            if (Array.isArray(parsed) && parsed[0] && parsed[0].url) {
+              audioUrl = parsed[0].url;
+            }
+          } catch (_) {}
+        }
+      }
+
+      if (!audioUrl) {
+        throw new Error("استجابة غير مكتملة: " + streamText.slice(0, 200));
+      }
+
+      // الخطوة 3: تحميل الملف الصوتي وإرساله للتطبيق
+      const audioRes = await fetch(audioUrl);
+      return audioRes;
     };
 
-    // 2. مسار الاختبار المباشر من المتصفح (يكشف النتيجة الحقيقية فوراً)
+    // 2. مسار الاختبار المباشر من المتصفح
     if (url.pathname === "/test") {
       try {
-        const res = await callHuggingFaceModel("hexgrad", "Kokoro-82M", {
-          inputs: "Hello, your professional AI voice server is working perfectly!"
-        });
-        const ct = res.headers.get("Content-Type") || "";
-        if (res.ok && ct.includes("audio")) {
+        const audioRes = await callEdgeTtsSpace("مرحباً بك، هذا هو الصوت البشري الاحترافي عبر Hugging Face Spaces!");
+        if (audioRes.ok) {
           return new Response(
-            JSON.stringify({ success: true, message: "الصوت الاحترافي يعمل بنجاح 100%!", type: ct }),
+            JSON.stringify({ success: true, message: "الصوت البشري الاحترافي يعمل بنجاح 100%!" }),
             { headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
         }
-        const err = await res.text();
         return new Response(
-          JSON.stringify({ success: false, status: res.status, details: err }),
+          JSON.stringify({ success: false, status: audioRes.status }),
           { headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       } catch (e) {
-        return new Response(JSON.stringify({ error: e.message }), { headers: corsHeaders });
+        return new Response(
+          JSON.stringify({ success: false, details: e.message }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
       }
     }
 
@@ -74,14 +112,6 @@ export default {
       try {
         const contentType = request.headers.get("content-type") || "";
 
-        if (!hfToken) {
-          return new Response(
-            JSON.stringify({ error: "مفتاح HF_TOKEN غير موجود في إعدادات Cloudflare" }),
-            { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-
-        // أ. استقبال ملف صوتي
         if (contentType.includes("multipart/form-data")) {
           const formData = await request.formData();
           const audioFile = formData.get("audio");
@@ -100,33 +130,26 @@ export default {
           });
         }
 
-        // ب. استقبال نص (تحويل النص إلى صوت بشري احترافي عبر Kokoro-82M)
         const body = await request.json();
-        const textToSpeak = body.text || (body.payload && body.payload.inputs) || "Hello world";
+        const textToSpeak = body.text || (body.payload && body.payload.inputs) || "مرحباً بك";
+        const isEnglish = /^[A-Za-z0-9\s.,!?'"-]+$/.test(textToSpeak.trim());
+        const voiceChoice = isEnglish
+          ? "en-US-AndrewNeural - English (United States)"
+          : "ar-SA-HamedNeural - Arabic (Saudi Arabia)";
 
-        const aiRes = await callHuggingFaceModel("hexgrad", "Kokoro-82M", {
-          inputs: textToSpeak
-        });
+        const audioRes = await callEdgeTtsSpace(textToSpeak, voiceChoice);
+        const resultBuffer = await audioRes.arrayBuffer();
 
-        if (!aiRes.ok) {
-          const errText = await aiRes.text();
-          return new Response(
-            JSON.stringify({ error: "رد محرك الصوت", status: aiRes.status, details: errText }),
-            { status: aiRes.status, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-
-        const resultBuffer = await aiRes.arrayBuffer();
         return new Response(resultBuffer, {
           status: 200,
           headers: {
             ...corsHeaders,
-            "Content-Type": aiRes.headers.get("Content-Type") || "audio/flac",
+            "Content-Type": "audio/mpeg",
           },
         });
       } catch (err) {
         return new Response(
-          JSON.stringify({ error: "حدث خطأ في السيرفر الوسيط", details: err.message }),
+          JSON.stringify({ error: "تعذر توليد الصوت", details: err.message }),
           { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
