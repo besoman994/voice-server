@@ -14,15 +14,16 @@ export default {
     }
 
     const url = new URL(request.url);
-    const geminiKey = env.GEMINI_API_KEY;
+    const activeKeysCount = [env.GEMINI_API_KEY, env.GEMINI_API_KEY_2, env.GEMINI_API_KEY_3].filter(Boolean).length;
 
-    // 1. فحص حالة السيرفر
+    // 1. فحص حالة السيرفر وعدد المفاتيح النشطة
     if (url.pathname === "/" || url.pathname === "/status") {
       return new Response(
         JSON.stringify({
           status: "online",
-          message: "سيرفر الصوت الاحترافي (Modular Architecture) يعمل بنجاح!",
-          geminiReady: Boolean(geminiKey),
+          message: "سيرفر الصوت الاحترافي (Multi-Key + Fallback) يعمل بنجاح!",
+          activeGeminiKeys: activeKeysCount,
+          fallbackReady: Boolean(env.HF_TOKEN),
         }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
@@ -32,13 +33,13 @@ export default {
     if (url.pathname === "/test") {
       try {
         const wavBuffer = await handleTextToSpeech(
-          "أهلاً بك، تم ربط الوحدات البرمجية بنجاح تام!",
+          "أهلاً بك، نظام تعدد المفاتيح يعمل بنجاح تام!",
           "Charon",
-          "",
-          geminiKey
+          "نبرة طبيعية واضحة",
+          env
         );
         return new Response(
-          JSON.stringify({ success: true, message: "الربط بين الملفات يعمل بنجاح 100%!", size: wavBuffer.byteLength }),
+          JSON.stringify({ success: true, message: "النظام يعمل بنجاح 100%!", activeKeys: activeKeysCount, size: wavBuffer.byteLength }),
           { headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       } catch (e) {
@@ -54,7 +55,7 @@ export default {
       try {
         const contentType = request.headers.get("content-type") || "";
 
-        // أ. توجيه طلبات تغيير الصوت والاستنساخ إلى ملف voice-changer.js
+        // أ. تغيير الصوت والاستنساخ
         if (contentType.includes("multipart/form-data")) {
           const formData = await request.formData();
           const audioFile = formData.get("audio");
@@ -85,7 +86,7 @@ export default {
             styleInstruction,
             refAudioBytes,
             refMimeType,
-            geminiKey,
+            env,
           });
 
           return new Response(outWav, {
@@ -94,13 +95,13 @@ export default {
           });
         }
 
-        // ب. توجيه طلبات النص إلى صوت إلى ملف tts.js
+        // ب. النص إلى صوت
         const body = await request.json();
         const textToSpeak = body.text || (body.payload && body.payload.inputs) || "مرحباً بك";
         const voiceName = body.voice || "Charon";
         const stylePrompt = body.style || "";
 
-        const wavBuffer = await handleTextToSpeech(textToSpeak, voiceName, stylePrompt, geminiKey);
+        const wavBuffer = await handleTextToSpeech(textToSpeak, voiceName, stylePrompt, env);
 
         return new Response(wavBuffer, {
           status: 200,
