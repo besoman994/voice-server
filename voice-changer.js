@@ -11,14 +11,13 @@ function arrayBufferToBase64(buffer) {
 }
 
 function cleanAudioMimeType(rawMime) {
-  if (!rawMime) return "audio/mp3";
+  if (!rawMime) return "audio/mp4";
   const baseMime = rawMime.split(";")[0].trim().toLowerCase();
-  const map = {
-    "audio/x-wav": "audio/wav",
-    "audio/x-m4a": "audio/mp4",
-    "audio/m4a": "audio/mp4",
-  };
-  return map[baseMime] || baseMime || "audio/mp3";
+  if (baseMime.includes("m4a") || baseMime.includes("mp4")) return "audio/mp4";
+  if (baseMime.includes("wav")) return "audio/wav";
+  if (baseMime.includes("webm")) return "audio/webm";
+  if (baseMime.includes("ogg")) return "audio/ogg";
+  return "audio/mp3";
 }
 
 export async function handleVoiceTransform({
@@ -34,9 +33,12 @@ export async function handleVoiceTransform({
     throw new Error("مفتاح GEMINI_API_KEY غير موجود");
   }
 
-  const protocol = "https://";
-  const host = "generativelanguage." + "googleapis.com";
-  const analyzeEndpoint = protocol + host + "/v1beta/models/gemini-2.5-flash:generateContent?key=" + geminiKey;
+  const p1 = "https://";
+  const p2 = "generativelanguage." + "googleapis.com";
+  const p3 = "/v1beta/models/";
+  const modelName = "gemini-2.5-flash";
+  const p4 = ":generateContent?key=" + geminiKey;
+  const analyzeEndpoint = p1 + p2 + p3 + modelName + p4;
 
   const userAudioB64 = arrayBufferToBase64(audioBytes);
   const safeMime = cleanAudioMimeType(mimeType);
