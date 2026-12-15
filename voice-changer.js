@@ -20,14 +20,13 @@ function cleanAudioMimeType(rawMime) {
   return "audio/mp3";
 }
 
-// استنساخ البصمة الصوتية الحقيقية عبر Seed-VC (Audio-to-Audio)
+// محرك استنساخ البصمة الصوتية الحقيقية من العينة المرجعية (Seed-VC)
 async function cloneWithSeedVC(sourceBytes, sourceMime, refBytes, refMime, hfToken) {
   const protocol = "https://";
   const spaceHost = "plachta-" + "seed-vc." + "hf.space";
   const baseUrl = protocol + spaceHost;
   const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
 
-  // رفع الملف الصوتي المصدر والعينة المرجعية إلى مساحة Seed-VC
   const uploadFile = async (bytes, mime, filename) => {
     const fd = new FormData();
     fd.append("files", new Blob([bytes], { type: mime }), filename);
@@ -36,7 +35,9 @@ async function cloneWithSeedVC(sourceBytes, sourceMime, refBytes, refMime, hfTok
       headers: authHeaders,
       body: fd,
     });
-    if (!upRes.ok) throw new Error("فشل رفع الملف الصوتي لمحرك الاستنساخ");
+    if (!upRes.ok) {
+      throw new Error(`تعذر رفع الملف الصوتي إلى محرك الاستنساخ (${upRes.status})`);
+    }
     const paths = await upRes.json();
     return { path: paths[0], orig_name: filename, meta: { _type: "gradio.FileData" } };
   };
@@ -44,27 +45,28 @@ async function cloneWithSeedVC(sourceBytes, sourceMime, refBytes, refMime, hfTok
   const srcFile = await uploadFile(sourceBytes, sourceMime, "source.wav");
   const refFile = await uploadFile(refBytes, refMime, "reference.wav");
 
-  // إرسال طلب تحويل الصوت مع الحفاظ على الهمسات والتنهيد ونقل البصمة الصوتية
   const initRes = await fetch(baseUrl + "/gradio_api/call/predict", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify({
       data: [
-        srcFile, // الصوت المطلوب تحويله
-        refFile, // عينة الصوت المستنسخ
-        25,      // عدد خطوات الجودة (Diffusion steps)
-        1.0,     // طول المقطع
-        0.7,     // دقة مطابقة البصمة الصوتية
-        0,       // تغيير الطبقة (Pitch shift)
-        true,    // الحفاظ على طبقة الصوت الأصلية والمشاعر (F0 condition)
-        true     // ضبط التردد تلقائياً
+        srcFile,
+        refFile,
+        30,    // خطوات جودة عالية لاستنساخ أدق
+        1.0,   // طول المقطع
+        0.75,  // قوة مطابقة البصمة الصوتية المرجعية
+        0,     // بدون تغيير طبقة إجباري
+        true,  // الحفاظ على المشاعر والهمسات والتنهيد
+        true   // ضبط التردد تلقائياً
       ],
     }),
   });
 
-  if (!initRes.ok) throw new Error("محرك Seed-VC مشغول حالياً");
-  const { event_id } = await initRes.json();
+  if (!initRes.ok) {
+    throw new Error("خادم استنساخ الصوت مزدحم حالياً، يرجى المحاولة بعد قليل");
+  }
 
+  const { event_id } = await initRes.json();
   const resultRes = await fetch(baseUrl + `/gradio_api/call/predict/${event_id}`, {
     headers: authHeaders,
   });
@@ -86,7 +88,8 @@ async function cloneWithSeedVC(sourceBytes, sourceMime, refBytes, refMime, hfTok
       } catch (_) {}
     }
   }
-  throw new Error("لم يكتمل الاستنساخ عبر Seed-VC");
+
+  throw new Error("لم تكتمل عملية الاستنساخ، تأكد أن العينة المرجعية واضحة ومدتها بين 4 و 15 ثانية");
 }
 
 export async function handleVoiceTransform({
@@ -100,17 +103,13 @@ export async function handleVoiceTransform({
 }) {
   const safeMime = cleanAudioMimeType(mimeType);
 
-  // 1. إذا وُجدت عينة صوتية مرجعية، نستخدم محرك Seed-VC لاستنساخ بصمة الصوت الحقيقية
+  // وضع الاستنساخ الحقيقي: يعتمد حصراً على العينة المرجعية دون أي أصوات افتراضية
   if (refAudioBytes && refAudioBytes.byteLength >= 500) {
-    try {
-      const safeRefMime = cleanAudioMimeType(refMimeType);
-      return await cloneWithSeedVC(audioBytes, safeMime, refAudioBytes, safeRefMime, env?.HF_TOKEN);
-    } catch (_) {
-      // في حال ازدحام Seed-VC، ننتقل تلقائياً لمحرك Gemini البديل بالأسفل
-    }
+    const safeRefMime = cleanAudioMimeType(refMimeType);
+    return await cloneWithSeedVC(audioBytes, safeMime, refAudioBytes, safeRefMime, env?.HF_TOKEN);
   }
 
-  // 2. محرك Gemini لتغيير الصوت والمشاعر
+  // وضع تغيير الصوت إلى إحدى الشخصيات الصوتية
   const keys = [
     env?.GEMINI_API_KEY,
     env?.GEMINI_API_KEY_2,
