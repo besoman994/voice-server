@@ -79,8 +79,9 @@ async function generateViaHuggingFace(text, neuralVoiceId, hfToken) {
   throw new Error("HF_UNAVAILABLE");
 }
 
-// تقسيم النصوص الطويلة إلى جمل قصيرة لمنع خطأ 524 Timeout وتسريع المعالجة
-function splitTextIntoChunks(text, maxLen = 180) {
+// تقسيم النصوص الطويلة فقط (فوق 350 حرفاً) لزيادة السرعة وتجنب 524 Timeout
+function splitTextIntoChunks(text, maxLen = 350) {
+  if (text.length <= maxLen) return [text];
   const sentences = text.split(/(?<=[.!?،؟\n])\s+/);
   const chunks = [];
   let current = "";
@@ -109,21 +110,27 @@ function concatUint8Arrays(arrays) {
 }
 
 // توليد مقطع واحد عبر Gemini بأداء بشري واقعي وعفوي
-async function generateSingleChunkGemini(chunkText, geminiVoice, stylePrompt, keys) {
+async function generateSingleChunkGemini(chunkText, geminiVoice, stylePrompt, keys, startIndex = 0) {
   const promptText = stylePrompt
     ? `تقمّص دور إنسان حقيقي يتحدث بعفوية وواقعية تامة (وليس قارئاً آلياً)، وأدِّ النص التالي بأسلوب (${stylePrompt}) مع تنفس طبيعي وتوقفات واقعية ومشاعر صادقة:\n${chunkText}`
     : `تحدث كإنسان حقيقي بعفوية ودفء ووضوح تام دون أي طابع آلي:\n${chunkText}`;
 
   let lastError = "لم يتم تكوين مفتاح Gemini";
 
-  for (const apiKey of keys) {
+  // تدوير المفاتيح لتوزيع الحمل بالتوازي ومنع التأخير
+  const rotatedKeys = [
+    ...keys.slice(startIndex % keys.length),
+    ...keys.slice(0, startIndex % keys.length),
+  ];
+
+  for (const apiKey of rotatedKeys) {
     try {
       const protocol = "https://";
       const host = "generativelanguage." + "googleapis.com";
       const endpoint = protocol + host + "/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=" + apiKey;
 
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 22000);
+      const timeoutId = setTimeout(() => controller.abort(), 20000);
 
       const res = await fetch(endpoint, {
         method: "POST",
@@ -168,15 +175,12 @@ async function generateSingleChunkGemini(chunkText, geminiVoice, stylePrompt, ke
   throw new Error(lastError);
 }
 
-// التوليد عبر Gemini AI مع تقسيم النصوص الطويلة لمنع خطأ 524
+// التوليد المتوازي فائق السرعة عبر Gemini AI
 async function generateViaGemini(text, geminiVoice, stylePrompt, keys) {
-  const chunks = splitTextIntoChunks(text, 180);
-  const pcmParts = [];
-
-  for (const chunk of chunks) {
-    const partPcm = await generateSingleChunkGemini(chunk, geminiVoice, stylePrompt, keys);
-    pcmParts.push(partPcm);
-  }
+  const chunks = splitTextIntoChunks(text, 350);
+  const pcmParts = await Promise.all(
+    chunks.map((chunk, idx) => generateSingleChunkGemini(chunk, geminiVoice, stylePrompt, keys, idx))
+  );
 
   const combinedPcm = concatUint8Arrays(pcmParts);
   return pcmToWav(combinedPcm.buffer, 24000);
@@ -202,7 +206,7 @@ export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt
     return await generateViaGemini(text, fastGeminiVoice, stylePrompt, keys);
   }
 
-  // 2. التوليد عبر باقة Gemini AI مع تقسيم المقاطع الطويلة
+  // 2. التوليد المتوازي عبر باقة Gemini AI
   try {
     return await generateViaGemini(text, voiceName, stylePrompt, keys);
   } catch (geminiErr) {
