@@ -25,13 +25,12 @@ export default {
       );
     }
 
-    // بناء الروابط برمجياً بدون أن تتأثر بالنسخ واللصق
+    // بناء الرابط السليم 100% بدون أي تدخل من النظام
     const buildTtsUrl = (text, lang) => {
-      const p1 = "https://";
-      const p2 = "https://googleapis.com";
-      const p3 = "/translate_tts?ie=UTF-8&client=tw-ob&tl=";
-      const p4 = "&q=";
-      return p1 + p2 + p3 + encodeURIComponent(lang) + p4 + encodeURIComponent(text.slice(0, 200));
+      const protocol = "https://";
+      const domain = "translate." + "googleapis.com";
+      const path = "/translate_tts?ie=UTF-8&client=tw-ob&tl=";
+      return protocol + domain + path + encodeURIComponent(lang) + "&q=" + encodeURIComponent(text.slice(0, 200));
     };
 
     const generateCleanVoice = async (text, lang = "ar") => {
@@ -82,7 +81,8 @@ export default {
           const audioBytes = await audioFile.arrayBuffer();
 
           if (hfToken) {
-            const hfUrl = "https://" + "router.huggingface.co" + "/hf-inference/models/openai/whisper-large-v3-turbo";
+            const hfDomain = "router." + "huggingface.co";
+            const hfUrl = "https://" + hfDomain + "/hf-inference/models/openai/whisper-large-v3-turbo";
             const sttRes = await fetch(hfUrl, {
               method: "POST",
               headers: {
