@@ -1,5 +1,6 @@
 import { handleTextToSpeech } from "./tts.js";
 import { handleVoiceTransform } from "./voice-changer.js";
+import { handleVoiceClone } from "./voice-cloner.js";
 
 export default {
   async fetch(request, env) {
@@ -26,32 +27,12 @@ export default {
       return new Response(
         JSON.stringify({
           status: "online",
-          message: "سيرفر الصوت الاحترافي (5 مفاتيح + محرك احتياطي) يعمل بنجاح!",
+          message: "سيرفر الصوت الاحترافي (3 وحدات مستقلة) يعمل بنجاح!",
           activeGeminiKeys: activeKeysCount,
           fallbackReady: Boolean(env.HF_TOKEN),
         }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
-    }
-
-    if (url.pathname === "/test") {
-      try {
-        const wavBuffer = await handleTextToSpeech(
-          "أهلاً بك، نظام الخمسة مفاتيح يعمل بنجاح تام!",
-          "Charon",
-          "نبرة طبيعية واضحة",
-          env
-        );
-        return new Response(
-          JSON.stringify({ success: true, message: "النظام يعمل بنجاح 100%!", activeKeys: activeKeysCount, size: wavBuffer.byteLength }),
-          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      } catch (e) {
-        return new Response(
-          JSON.stringify({ success: false, details: e.message }),
-          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
     }
 
     if (url.pathname === "/api/voice" && request.method === "POST") {
@@ -73,21 +54,29 @@ export default {
           }
 
           const audioBytes = await audioFile.arrayBuffer();
-          let refAudioBytes = null;
-          let refMimeType = null;
 
+          // 1. إذا وُجدت عينة مرجعية -> توجيه مباشر إلى ملف الاستنساخ المستقل voice-cloner.js
           if (refAudioFile && typeof refAudioFile.arrayBuffer === "function") {
-            refAudioBytes = await refAudioFile.arrayBuffer();
-            refMimeType = refAudioFile.type || "audio/webm";
+            const refBytes = await refAudioFile.arrayBuffer();
+            const clonedWav = await handleVoiceClone({
+              sourceBytes: audioBytes,
+              sourceMime: audioFile.type || "audio/webm",
+              refBytes,
+              refMime: refAudioFile.type || "audio/webm",
+              env,
+            });
+            return new Response(clonedWav, {
+              status: 200,
+              headers: { ...corsHeaders, "Content-Type": "audio/wav" },
+            });
           }
 
+          // 2. بدون عينة مرجعية -> توجيه مباشر إلى ملف تغيير الصوت voice-changer.js
           const outWav = await handleVoiceTransform({
             audioBytes,
             mimeType: audioFile.type || "audio/webm",
             targetVoice,
             styleInstruction,
-            refAudioBytes,
-            refMimeType,
             env,
           });
 
@@ -97,6 +86,7 @@ export default {
           });
         }
 
+        // 3. طلب نصي -> توجيه مباشر إلى ملف النص إلى كلام tts.js
         const body = await request.json();
         const textToSpeak = body.text || (body.payload && body.payload.inputs) || "مرحباً بك";
         const voiceName = body.voice || "Charon";
