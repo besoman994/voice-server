@@ -12,7 +12,7 @@ export default {
 
     const url = new URL(request.url);
 
-    // 1. فحص حالة السيرفر والتأكد من وجود المفتاح السري
+    // 1. فحص حالة السيرفر
     if (url.pathname === "/" || url.pathname === "/status") {
       return new Response(
         JSON.stringify({
@@ -24,7 +24,7 @@ export default {
       );
     }
 
-    // 2. بوابة الذكاء الاصطناعي الصوتي الموحدة (تستخدم المفتاح السري من الخزنة تلقائياً)
+    // 2. بوابة الصوت الموحدة
     if (url.pathname === "/api/voice" && request.method === "POST") {
       try {
         const contentType = request.headers.get("content-type") || "";
@@ -32,15 +32,22 @@ export default {
 
         if (!hfToken) {
           return new Response(
-            JSON.stringify({ error: "مفتاح HF_TOKEN غير مضاف في إعدادات السيرفر" }),
+            JSON.stringify({ error: "مفتاح HF_TOKEN غير مضاف في Cloudflare" }),
             { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
         }
 
-        // دعم إرسال الملفات الصوتية مباشرة (لتحويل الصوت أو استنساخه)
+        // دالة لتصحيح رابط Hugging Face القديم تلقائياً إلى الرابط الحديث
+        const fixHfUrl = (rawUrl) => {
+          const defaultModel = "https://huggingface.co";
+          if (!rawUrl) return defaultModel;
+          return rawUrl.replace("https://huggingface.co", "https://huggingface.co");
+        };
+
+        // أ. استقبال ملف صوتي (تغيير الصوت أو استنساخه)
         if (contentType.includes("multipart/form-data")) {
           const formData = await request.formData();
-          const targetUrl = formData.get("modelUrl") || "https://huggingface.co";
+          const targetUrl = fixHfUrl(formData.get("modelUrl"));
           const audioFile = formData.get("audio");
 
           if (!audioFile) {
@@ -60,9 +67,17 @@ export default {
             body: audioBytes,
           });
 
+          if (!aiResponse.ok) {
+            const errText = await aiResponse.text();
+            return new Response(
+              JSON.stringify({ error: "رد خادم الذكاء الاصطناعي", status: aiResponse.status, details: errText }),
+              { status: aiResponse.status, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
+          }
+
           const resultBuffer = await aiResponse.arrayBuffer();
           return new Response(resultBuffer, {
-            status: aiResponse.status,
+            status: 200,
             headers: {
               ...corsHeaders,
               "Content-Type": aiResponse.headers.get("Content-Type") || "audio/flac",
@@ -70,9 +85,9 @@ export default {
           });
         }
 
-        // دعم إرسال النصوص أو البيانات بصيغة JSON
+        // ب. استقبال نص (تحويل النص إلى صوت)
         const body = await request.json();
-        const targetUrl = body.modelUrl || "https://huggingface.co";
+        const targetUrl = fixHfUrl(body.modelUrl);
 
         const aiResponse = await fetch(targetUrl, {
           method: "POST",
@@ -83,9 +98,17 @@ export default {
           body: JSON.stringify(body.payload || { inputs: body.text || "مرحباً بك في تطبيقك الاحترافي" }),
         });
 
+        if (!aiResponse.ok) {
+          const errText = await aiResponse.text();
+          return new Response(
+            JSON.stringify({ error: "رد خادم الذكاء الاصطناعي", status: aiResponse.status, details: errText }),
+            { status: aiResponse.status, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
         const resultBuffer = await aiResponse.arrayBuffer();
         return new Response(resultBuffer, {
-          status: aiResponse.status,
+          status: 200,
           headers: {
             ...corsHeaders,
             "Content-Type": aiResponse.headers.get("Content-Type") || "audio/flac",
