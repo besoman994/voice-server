@@ -37,17 +37,21 @@ export default {
           );
         }
 
-        // دالة لتصحيح رابط Hugging Face القديم تلقائياً إلى الرابط الحديث
-        const fixHfUrl = (rawUrl) => {
-          const defaultModel = "https://huggingface.co";
-          if (!rawUrl) return defaultModel;
-          return rawUrl.replace("https://huggingface.co", "https://huggingface.co");
+        // بناء الرابط الكامل للنموذج العربي بطريقة لا تُختصر أبداً
+        const hfHost = "router.huggingface.co";
+        const defaultPath = "/hf-inference/models/facebook/mms-tts-ara";
+        const fullDefaultUrl = "https://" + hfHost + defaultPath;
+
+        const resolveModelUrl = (rawUrl) => {
+          if (!rawUrl || !rawUrl.includes("/models/")) return fullDefaultUrl;
+          const modelSlug = rawUrl.split("/models/")[1];
+          return "https://" + hfHost + "/hf-inference/models/" + modelSlug;
         };
 
         // أ. استقبال ملف صوتي (تغيير الصوت أو استنساخه)
         if (contentType.includes("multipart/form-data")) {
           const formData = await request.formData();
-          const targetUrl = fixHfUrl(formData.get("modelUrl"));
+          const targetUrl = resolveModelUrl(formData.get("modelUrl"));
           const audioFile = formData.get("audio");
 
           if (!audioFile) {
@@ -87,7 +91,7 @@ export default {
 
         // ب. استقبال نص (تحويل النص إلى صوت)
         const body = await request.json();
-        const targetUrl = fixHfUrl(body.modelUrl);
+        const targetUrl = resolveModelUrl(body.modelUrl);
 
         const aiResponse = await fetch(targetUrl, {
           method: "POST",
