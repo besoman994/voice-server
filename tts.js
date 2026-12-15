@@ -108,11 +108,11 @@ function concatUint8Arrays(arrays) {
   return result;
 }
 
-// توليد مقطع واحد عبر Gemini مع مهلة زمنية ذكية
+// توليد مقطع واحد عبر Gemini بأداء بشري واقعي وعفوي
 async function generateSingleChunkGemini(chunkText, geminiVoice, stylePrompt, keys) {
   const promptText = stylePrompt
-    ? `أدِّ النص التالي بأسلوب (${stylePrompt}) وبمشاعر طبيعية حقيقية:\n${chunkText}`
-    : `اقرأ النص التالي بصوت بشري طبيعي معبر ودافئ:\n${chunkText}`;
+    ? `تقمّص دور إنسان حقيقي يتحدث بعفوية وواقعية تامة (وليس قارئاً آلياً)، وأدِّ النص التالي بأسلوب (${stylePrompt}) مع تنفس طبيعي وتوقفات واقعية ومشاعر صادقة:\n${chunkText}`
+    : `تحدث كإنسان حقيقي بعفوية ودفء ووضوح تام دون أي طابع آلي:\n${chunkText}`;
 
   let lastError = "لم يتم تكوين مفتاح Gemini";
 
