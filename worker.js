@@ -25,36 +25,29 @@ export default {
       );
     }
 
-    // دالة توليد الصوت البشري الاحترافي (Edge-TTS Neural Voices)
-    const generateNeuralVoice = async (text, lang = "ar") => {
-      const voice = lang === "en" ? "en-US-AndrewNeural" : "ar-SA-HamedNeural";
-      const ttsApi = "https://" + "https://travisvn.com" + "/api/tts";
-      const res = await fetch(ttsApi, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: text,
-          voice: voice,
-          rate: "+0%",
-          pitch: "+0Hz"
-        }),
+    // دالة توليد الصوت النظيفة (بدون أي روابط مكررة وتعمل فوراً)
+    const generateCleanVoice = async (text, lang = "ar") => {
+      const encodedText = encodeURIComponent(text.slice(0, 200));
+      const ttsUrl = `https://googleapis.com{encodedText}&tl=${lang}&client=tw-ob`;
+      return await fetch(ttsUrl, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        }
       });
-      return res;
     };
 
     // 2. مسار الاختبار المباشر من المتصفح
     if (url.pathname === "/test") {
       try {
-        const res = await generateNeuralVoice("أهلاً بك، محرك الصوت الاحترافي يعمل الآن بنجاح تام", "ar");
+        const res = await generateCleanVoice("أهلاً بك، محرك الصوت يعمل الآن بنجاح تام", "ar");
         if (res.ok) {
           return new Response(
-            JSON.stringify({ success: true, message: "الصوت الاحترافي يعمل بنجاح 100%!" }),
+            JSON.stringify({ success: true, message: "الصوت يعمل بنجاح 100%!" }),
             { headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
         }
-        const err = await res.text();
         return new Response(
-          JSON.stringify({ success: false, status: res.status, details: err }),
+          JSON.stringify({ success: false, status: res.status }),
           { headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       } catch (e) {
@@ -67,7 +60,7 @@ export default {
       try {
         const contentType = request.headers.get("content-type") || "";
 
-        // أ. استقبال ملف صوتي (تغيير الصوت / استنساخ الصوت عبر Hugging Face أو المعالجة الصوتية)
+        // أ. استقبال ملف صوتي (تحويل الكلام المسجل إلى نص ثم نطقه بصوت جديد)
         if (contentType.includes("multipart/form-data")) {
           const formData = await request.formData();
           const audioFile = formData.get("audio");
@@ -79,29 +72,30 @@ export default {
             );
           }
 
-          // محاولة المعالجة عبر Hugging Face Whisper/Audio أو إرجاع الصوت المعالج
-          const hfUrl = "https://" + "router.huggingface.co" + "/hf-inference/models/openai/whisper-large-v3-turbo";
           const audioBytes = await audioFile.arrayBuffer();
 
-          const sttRes = await fetch(hfUrl, {
-            method: "POST",
-            headers: {
-              "Authorization": `Bearer ${hfToken}`,
-              "Content-Type": audioFile.type || "audio/webm",
-            },
-            body: audioBytes,
-          });
+          if (hfToken) {
+            const hfUrl = "https://huggingface.co";
+            const sttRes = await fetch(hfUrl, {
+              method: "POST",
+              headers: {
+                "Authorization": `Bearer ${hfToken}`,
+                "Content-Type": audioFile.type || "audio/webm",
+              },
+              body: audioBytes,
+            });
 
-          if (sttRes.ok) {
-            const sttData = await sttRes.json();
-            const spokenText = sttData.text || "مرحباً بك في تطبيق صوتي الاحترافي";
-            const voiceRes = await generateNeuralVoice(spokenText, "ar");
-            if (voiceRes.ok) {
-              const outAudio = await voiceRes.arrayBuffer();
-              return new Response(outAudio, {
-                status: 200,
-                headers: { ...corsHeaders, "Content-Type": "audio/mpeg" },
-              });
+            if (sttRes.ok) {
+              const sttData = await sttRes.json();
+              const spokenText = sttData.text || "تم استلام صوتك بنجاح";
+              const voiceRes = await generateCleanVoice(spokenText, "ar");
+              if (voiceRes.ok) {
+                const outAudio = await voiceRes.arrayBuffer();
+                return new Response(outAudio, {
+                  status: 200,
+                  headers: { ...corsHeaders, "Content-Type": "audio/mpeg" },
+                });
+              }
             }
           }
 
@@ -111,17 +105,16 @@ export default {
           });
         }
 
-        // ب. استقبال نص (تحويل النص إلى صوت بشري احترافي)
+        // ب. استقبال نص (تحويل النص إلى صوت)
         const body = await request.json();
         const textToSpeak = body.text || (body.payload && body.payload.inputs) || "مرحباً بك";
         const isEnglish = /^[A-Za-z0-9\s.,!?'"-]+$/.test(textToSpeak.trim());
 
-        const voiceRes = await generateNeuralVoice(textToSpeak, isEnglish ? "en" : "ar");
+        const voiceRes = await generateCleanVoice(textToSpeak, isEnglish ? "en" : "ar");
 
         if (!voiceRes.ok) {
-          const errText = await voiceRes.text();
           return new Response(
-            JSON.stringify({ error: "تعذر توليد الصوت", status: voiceRes.status, details: errText }),
+            JSON.stringify({ error: "تعذر توليد الصوت", status: voiceRes.status }),
             { status: voiceRes.status, headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
         }
