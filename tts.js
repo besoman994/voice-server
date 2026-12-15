@@ -1,66 +1,100 @@
 // توليد الصوت عبر محرك Hugging Face Neural (Microsoft Neural Voices)
 async function generateViaHuggingFace(text, neuralVoiceId, hfToken) {
-  const protocol = "https://";
-  const baseUrl = protocol + "innoai-" + "edge-tts-text-to-speech." + "hf.space";
   const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
+  const shortId = neuralVoiceId || "ar-SY-AmanyNeural";
 
-  // خريطة الأسماء الكاملة التي يتطلبها محرك Edge TTS على Hugging Face
-  const voiceMap = {
-    "ar-SA-HamedNeural": "ar-SA-HamedNeural - Arabic (Saudi Arabia)",
-    "ar-SA-ZariyahNeural": "ar-SA-ZariyahNeural - Arabic (Saudi Arabia)",
-    "ar-EG-ShakirNeural": "ar-EG-ShakirNeural - Arabic (Egypt)",
-    "ar-EG-SalmaNeural": "ar-EG-SalmaNeural - Arabic (Egypt)",
-    "ar-SY-LaithNeural": "ar-SY-LaithNeural - Arabic (Syria)",
-    "ar-SY-AmanyNeural": "ar-SY-AmanyNeural - Arabic (Syria)",
-    "ar-AE-HamdanNeural": "ar-AE-HamdanNeural - Arabic (United Arab Emirates)",
-    "en-US-AndrewNeural": "en-US-AndrewNeural - English (United States)",
-    "en-US-EmmaNeural": "en-US-EmmaNeural - English (United States)",
-  };
+  const spaces = [
+    {
+      host: "innoai-" + "edge-tts-text-to-speech." + "hf.space",
+      endpoint: "/gradio_api/call/tts_interface",
+      buildData: (txt, id) => {
+        const names = {
+          "ar-SA-HamedNeural": "ar-SA-HamedNeural - Arabic (Saudi Arabia)",
+          "ar-SA-ZariyahNeural": "ar-SA-ZariyahNeural - Arabic (Saudi Arabia)",
+          "ar-EG-ShakirNeural": "ar-EG-ShakirNeural - Arabic (Egypt)",
+          "ar-EG-SalmaNeural": "ar-EG-SalmaNeural - Arabic (Egypt)",
+          "ar-SY-LaithNeural": "ar-SY-LaithNeural - Arabic (Syria)",
+          "ar-SY-AmanyNeural": "ar-SY-AmanyNeural - Arabic (Syria)",
+          "ar-AE-HamdanNeural": "ar-AE-HamdanNeural - Arabic (United Arab Emirates)",
+          "en-US-AndrewNeural": "en-US-AndrewNeural - English (United States)",
+          "en-US-EmmaNeural": "en-US-EmmaNeural - English (United States)",
+        };
+        return [txt, names[id] || id, 0, 0];
+      },
+    },
+    {
+      host: "freddyaboulton-" + "edge-tts." + "hf.space",
+      endpoint: "/gradio_api/call/predict",
+      buildData: (txt, id) => [txt, id, 0, 0],
+    },
+  ];
 
-  const fullVoiceName = voiceMap[neuralVoiceId] || "ar-SY-LaithNeural - Arabic (Syria)";
+  let lastDetail = "لم يُرجع محرك Hugging Face ملفاً صوتياً";
 
-  const initRes = await fetch(baseUrl + "/gradio_api/call/tts_interface", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders },
-    body: JSON.stringify({ data: [text, fullVoiceName, 0, 0] }),
-  });
+  for (const sp of spaces) {
+    try {
+      const baseUrl = "https://" + sp.host;
+      const initRes = await fetch(baseUrl + sp.endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ data: sp.buildData(text, shortId) }),
+      });
 
-  if (!initRes.ok) {
-    throw new Error(`محرك Hugging Face غير متاح حالياً (${initRes.status})`);
-  }
+      if (!initRes.ok) {
+        lastDetail = `Space ${sp.host} (${initRes.status})`;
+        continue;
+      }
 
-  const { event_id } = await initRes.json();
-  const resultRes = await fetch(baseUrl + `/gradio_api/call/tts_interface/${event_id}`, {
-    headers: authHeaders,
-  });
+      const { event_id } = await initRes.json();
+      const resultRes = await fetch(baseUrl + `${sp.endpoint}/${event_id}`, {
+        headers: authHeaders,
+      });
 
-  const streamText = await resultRes.text();
-  for (const line of streamText.split("\n")) {
-    if (line.startsWith("data: ")) {
-      try {
-        const parsed = JSON.parse(line.slice(6));
-        if (Array.isArray(parsed) && parsed[0]) {
-          let audioUrl = typeof parsed[0] === "string" ? parsed[0] : parsed[0].url;
-          if (audioUrl.startsWith("/")) audioUrl = baseUrl + audioUrl;
-          const audioRes = await fetch(audioUrl, { headers: authHeaders });
-          if (audioRes.ok) return await audioRes.arrayBuffer();
+      const streamText = await resultRes.text();
+      for (const line of streamText.split("\n")) {
+        if (line.startsWith("data: ")) {
+          try {
+            const parsed = JSON.parse(line.slice(6));
+            if (Array.isArray(parsed)) {
+              for (const item of parsed) {
+                let rawUrl = null;
+                if (typeof item === "string" && (item.includes(".mp3") || item.includes(".wav") || item.startsWith("http") || item.startsWith("/"))) {
+                  rawUrl = item;
+                } else if (item && typeof item === "object") {
+                  rawUrl = item.url || (item.path ? `/gradio_api/file=${item.path}` : null);
+                }
+
+                if (rawUrl) {
+                  const fullUrl = rawUrl.startsWith("http") ? rawUrl : baseUrl + (rawUrl.startsWith("/") ? rawUrl : "/" + rawUrl);
+                  const audioRes = await fetch(fullUrl, { headers: authHeaders });
+                  if (audioRes.ok) {
+                    return await audioRes.arrayBuffer();
+                  }
+                }
+              }
+            }
+          } catch (_) {}
         }
-      } catch (_) {}
+      }
+      lastDetail = `استجابة غير مكتملة من ${sp.host}: ${streamText.slice(0, 120)}`;
+    } catch (e) {
+      lastDetail = e.message;
     }
   }
-  throw new Error("لم يُرجع محرك Hugging Face ملفاً صوتياً");
+
+  throw new Error(lastDetail);
 }
 
 export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt = "", envOrKey) {
   const hfToken = typeof envOrKey === "object" ? envOrKey?.HF_TOKEN : null;
 
-  // 1. إذا اختار المستخدم صوتاً من باقة Hugging Face المباشرة (يبدأ بـ hf:)
+  // 1. باقة أصوات Hugging Face Neural المباشرة
   if (voiceName && voiceName.startsWith("hf:")) {
     const cleanVoiceId = voiceName.replace("hf:", "");
     return await generateViaHuggingFace(text, cleanVoiceId, hfToken);
   }
 
-  // 2. إذا اختار صوتاً من باقة Gemini AI
+  // 2. باقة أصوات Gemini AI
   const keys = typeof envOrKey === "string"
     ? [envOrKey]
     : [
@@ -120,7 +154,7 @@ export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt
     }
   }
 
-  // 3. التبديل الاحتياطي التلقائي إلى Hugging Face إذا انتهت حصة Gemini
+  // 3. التبديل الاحتياطي التلقائي إلى Hugging Face عند انتهاء حصة Gemini
   const isFemale = voiceName === "Aoede" || voiceName === "Kore";
   const isEnglish = /^[A-Za-z0-9\s.,!?'"-]+$/.test(text.trim());
   const fallbackId = isEnglish
