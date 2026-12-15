@@ -25,21 +25,22 @@ export default {
       );
     }
 
-    // دالة الاتصال المباشر بمساحة Edge-TTS الاحترافية على Hugging Face Spaces
-    const callEdgeTtsSpace = async (text, voice = "ar-SA-HamedNeural - Arabic (Saudi Arabia)") => {
+    // دالة الاتصال المباشر بمساحة Edge-TTS الرسمية المستقرة على Hugging Face Spaces
+    const callEdgeTtsSpace = async (text, shortVoice = "ar-SA-HamedNeural") => {
       const protocol = "https://";
-      const spaceHost = "innoai-" + "edge-tts-text-to-speech." + "hf.space";
+      // مساحة Edge-TTS الرسمية الأكثر استقراراً
+      const spaceHost = "edgetts-" + "edge-tts-demo." + "hf.space";
       const baseUrl = protocol + spaceHost;
 
-      // الخطوة 1: إرسال طلب توليد الصوت إلى Gradio API
-      const initRes = await fetch(baseUrl + "/gradio_api/call/tts_interface", {
+      // الخطوة 1: إرسال الطلب
+      const initRes = await fetch(baseUrl + "/gradio_api/call/predict", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           ...(hfToken ? { "Authorization": `Bearer ${hfToken}` } : {}),
         },
         body: JSON.stringify({
-          data: [text, voice, 0, 0]
+          data: [text, shortVoice, 0, 0]
         }),
       });
 
@@ -51,11 +52,11 @@ export default {
       const initData = await initRes.json();
       const eventId = initData.event_id;
       if (!eventId) {
-        throw new Error("لم يتم استلام معرف العملية من الخادم");
+        throw new Error("لم يتم استلام معرف العملية");
       }
 
-      // الخطوة 2: استلام رابط الملف الصوتي الناتج
-      const resultRes = await fetch(baseUrl + `/gradio_api/call/tts_interface/${eventId}`, {
+      // الخطوة 2: استلام رابط الصوت
+      const resultRes = await fetch(baseUrl + `/gradio_api/call/predict/${eventId}`, {
         headers: {
           ...(hfToken ? { "Authorization": `Bearer ${hfToken}` } : {}),
         },
@@ -77,18 +78,16 @@ export default {
       }
 
       if (!audioUrl) {
-        throw new Error("استجابة غير مكتملة: " + streamText.slice(0, 200));
+        throw new Error("رد المساحة: " + streamText.slice(0, 200));
       }
 
-      // الخطوة 3: تحميل الملف الصوتي وإرساله للتطبيق
-      const audioRes = await fetch(audioUrl);
-      return audioRes;
+      return await fetch(audioUrl);
     };
 
     // 2. مسار الاختبار المباشر من المتصفح
     if (url.pathname === "/test") {
       try {
-        const audioRes = await callEdgeTtsSpace("مرحباً بك، هذا هو الصوت البشري الاحترافي عبر Hugging Face Spaces!");
+        const audioRes = await callEdgeTtsSpace("مرحباً بك، هذا هو الصوت البشري الاحترافي الجديد!", "ar-SA-HamedNeural");
         if (audioRes.ok) {
           return new Response(
             JSON.stringify({ success: true, message: "الصوت البشري الاحترافي يعمل بنجاح 100%!" }),
@@ -133,9 +132,7 @@ export default {
         const body = await request.json();
         const textToSpeak = body.text || (body.payload && body.payload.inputs) || "مرحباً بك";
         const isEnglish = /^[A-Za-z0-9\s.,!?'"-]+$/.test(textToSpeak.trim());
-        const voiceChoice = isEnglish
-          ? "en-US-AndrewNeural - English (United States)"
-          : "ar-SA-HamedNeural - Arabic (Saudi Arabia)";
+        const voiceChoice = isEnglish ? "en-US-AndrewNeural" : "ar-SA-HamedNeural";
 
         const audioRes = await callEdgeTtsSpace(textToSpeak, voiceChoice);
         const resultBuffer = await audioRes.arrayBuffer();
