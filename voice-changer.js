@@ -10,6 +10,17 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
+function cleanAudioMimeType(rawMime) {
+  if (!rawMime) return "audio/mp3";
+  const baseMime = rawMime.split(";")[0].trim().toLowerCase();
+  const map = {
+    "audio/x-wav": "audio/wav",
+    "audio/x-m4a": "audio/mp4",
+    "audio/m4a": "audio/mp4",
+  };
+  return map[baseMime] || baseMime || "audio/mp3";
+}
+
 export async function handleVoiceTransform({
   audioBytes,
   mimeType,
@@ -20,7 +31,7 @@ export async function handleVoiceTransform({
   geminiKey,
 }) {
   if (!geminiKey) {
-    throw new Error("مفتاح GEMINI_API_KEY غير موجود في إعدادات Cloudflare");
+    throw new Error("مفتاح GEMINI_API_KEY غير موجود");
   }
 
   const protocol = "https://";
@@ -28,47 +39,60 @@ export async function handleVoiceTransform({
   const analyzeEndpoint = protocol + host + "/v1beta/models/gemini-2.5-flash:generateContent?key=" + geminiKey;
 
   const userAudioB64 = arrayBufferToBase64(audioBytes);
+  const safeMime = cleanAudioMimeType(mimeType);
+
   const parts = [
     {
       inlineData: {
-        mimeType: mimeType || "audio/webm",
+        mimeType: safeMime,
         data: userAudioB64,
       },
     },
     {
-      text: "استمع بدقة متناهية لهذا التسجيل الصوتي. استخرج الكلام المنطوق بالكامل مع وصف دقيق جداً لطريقة الأداء في كل جملة (هل المتحدث يهمس؟ يتنهد؟ يضحك؟ يتحدث بحماس أو حزن أو هدوء؟). أعد النتيجة كنص توجيهي واضح ليتم أداؤه بنفس المشاعر والهمسات والتنفس حرفياً دون زيادة أو نقصان.",
+      text: `استمع للتسجيل الصوتي بدقة وأعد النتيجة بصيغة JSON فقط بهذا الشكل الدقيق دون أي نص إضافي:
+{"spoken_text": "الكلام المنطوق بالضبط كما قاله المتحدث", "emotion_style": "وصف قصير لنبرة الأداء مثل همس ناعم أو تنهيد أو ضحك خفيف"}`,
     },
   ];
 
-  if (refAudioBytes) {
+  if (refAudioBytes && refAudioBytes.byteLength >= 500) {
     const refB64 = arrayBufferToBase64(refAudioBytes);
+    const safeRefMime = cleanAudioMimeType(refMimeType);
     parts.unshift({
       inlineData: {
-        mimeType: refMimeType || "audio/webm",
+        mimeType: safeRefMime,
         data: refB64,
       },
     });
-    parts[parts.length - 1].text =
-      "الملف الصوتي الأول هو عينة الصوت المرجعي المطلوب تقليد خامته وأسلوبه، والملف الصوتي الثاني هو التسجيل المطلوب تحويله. استخرج كلام الملف الثاني مع وصف دقيق لخامة الصوت المرجعي وأسلوبه والهمسات والتنهيد في التسجيل الثاني لإعادة أدائه بنفس الروح تماماً.";
+    parts[parts.length - 1].text = `الملف الصوتي الأول هو الصوت المرجعي، والثاني هو التسجيل المطلوب تحويله. أعد النتيجة بصيغة JSON فقط بهذا الشكل:
+{"spoken_text": "كلام الملف الثاني بالضبط", "emotion_style": "وصف قصير يجمع بين خامة الصوت المرجعي ونبرة الملف الثاني من همس أو تنهيد"}`;
   }
 
   const analysisRes = await fetch(analyzeEndpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ contents: [{ parts }] }),
+    body: JSON.stringify({
+      contents: [{ parts }],
+      generationConfig: { responseMimeType: "application/json" },
+    }),
   });
 
   if (!analysisRes.ok) {
     const errText = await analysisRes.text();
-    throw new Error(`خطأ في تحليل الصوت (${analysisRes.status}): ${errText}`);
+    throw new Error(`فشل تحليل الصوت (${analysisRes.status}): ${errText}`);
   }
 
   const analysisData = await analysisRes.json();
-  const performanceScript = analysisData?.candidates?.[0]?.content?.parts?.[0]?.text || "مرحباً بك";
+  const rawJson = analysisData?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
 
-  const finalStyle = styleInstruction
-    ? `${styleInstruction} - مع الحفاظ التام على الهمسات والتنهيد ونبرة الأداء الأصلية`
-    : "قم بأداء هذا النص بنفس المشاعر والهمسات والتنهيد وسرعة الكلام الموصوفة بدقة سينمائية";
+  let parsed = { spoken_text: "مرحباً بك", emotion_style: "" };
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (_) {
+    parsed.spoken_text = rawJson;
+  }
 
-  return await handleTextToSpeech(performanceScript, targetVoice, finalStyle, geminiKey);
+  const cleanText = parsed.spoken_text || "مرحباً بك";
+  const combinedStyle = [styleInstruction, parsed.emotion_style].filter(Boolean).join(" - ");
+
+  return await handleTextToSpeech(cleanText, targetVoice, combinedStyle, geminiKey);
 }
