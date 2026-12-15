@@ -20,6 +20,24 @@ function cleanAudioMimeType(rawMime) {
   return "audio/mp3";
 }
 
+// استماع احتياطي مجاني عبر Hugging Face Whisper إذا انتهت حصة Gemini
+async function transcribeWithHuggingFace(audioBytes, mimeType, hfToken) {
+  if (!hfToken) throw new Error("لا يوجد مفتاح HF_TOKEN");
+  const protocol = "https://";
+  const endpoint = protocol + "router.huggingface." + "co/hf-inference/models/openai/whisper-large-v3-turbo";
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${hfToken}`,
+      "Content-Type": cleanAudioMimeType(mimeType),
+    },
+    body: audioBytes,
+  });
+  if (!res.ok) throw new Error(`فشل Whisper (${res.status})`);
+  const data = await res.json();
+  return data.text || "مرحباً بك";
+}
+
 export async function handleVoiceTransform({
   audioBytes,
   mimeType,
@@ -35,10 +53,6 @@ export async function handleVoiceTransform({
     env?.GEMINI_API_KEY_5,
   ].filter(Boolean);
 
-  if (keys.length === 0) {
-    throw new Error("لا يوجد أي مفتاح GEMINI_API_KEY في إعدادات Cloudflare");
-  }
-
   const userAudioB64 = arrayBufferToBase64(audioBytes);
   const safeMime = cleanAudioMimeType(mimeType);
 
@@ -51,11 +65,11 @@ export async function handleVoiceTransform({
     },
     {
       text: `استمع للتسجيل الصوتي بدقة وأعد النتيجة بصيغة JSON فقط بهذا الشكل الدقيق:
-{"spoken_text": "الكلام المنطوق بالضبط كما قاله المتحدث", "detected_tone": "صف نبرة المتحدث الحقيقية فقط مثل: نبرة طبيعية واضحة، أو صوت جهوري، أو همس، أو ضحك، أو حماس - لا تكتب همس إلا إذا كان المتحدث يهمس فعلاً"}`,
+{"spoken_text": "الكلام المنطوق بالضبط كما قاله المتحدث", "detected_tone": "صف نبرة المتحدث الحقيقية فقط مثل: نبرة طبيعية واضحة، أو صوت جهوري، أو همس، أو ضحك، أو حماس"}`,
     },
   ];
 
-  let rawJson = "{}";
+  let rawJson = null;
   let lastErr = "تعذر تحليل الصوت";
 
   for (const apiKey of keys) {
@@ -86,19 +100,22 @@ export async function handleVoiceTransform({
     }
   }
 
-  if (lastErr) {
-    throw new Error(`فشل تحليل الصوت: ${lastErr}`);
+  let cleanText = "مرحباً بك";
+  let detectedTone = "نبرة طبيعية واضحة";
+
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      cleanText = parsed.spoken_text || cleanText;
+      detectedTone = parsed.detected_tone || detectedTone;
+    } catch (_) {
+      cleanText = rawJson;
+    }
+  } else {
+    // التبديل التلقائي إلى Whisper على Hugging Face عند انتهاء رصيد Gemini
+    cleanText = await transcribeWithHuggingFace(audioBytes, mimeType, env?.HF_TOKEN);
   }
 
-  let parsed = { spoken_text: "مرحباً بك", detected_tone: "نبرة طبيعية واضحة" };
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch (_) {
-    parsed.spoken_text = rawJson;
-  }
-
-  const cleanText = parsed.spoken_text || "مرحباً بك";
-  const finalStyle = styleInstruction ? styleInstruction : parsed.detected_tone;
-
+  const finalStyle = styleInstruction ? styleInstruction : detectedTone;
   return await handleTextToSpeech(cleanText, targetVoice, finalStyle, env);
 }
