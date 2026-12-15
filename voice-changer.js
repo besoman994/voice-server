@@ -36,7 +36,7 @@ export async function handleVoiceTransform({
   const p1 = "https://";
   const p2 = "generativelanguage." + "googleapis.com";
   const p3 = "/v1beta/models/";
-  const modelName = "gemini-2.5-flash";
+  const modelName = "gemini-3.5-flash-lite";
   const p4 = ":generateContent?key=" + geminiKey;
   const analyzeEndpoint = p1 + p2 + p3 + modelName + p4;
 
