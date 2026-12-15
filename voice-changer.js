@@ -27,6 +27,21 @@ async function cloneWithSeedVC(sourceBytes, sourceMime, refBytes, refMime, hfTok
   const baseUrl = protocol + spaceHost;
   const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
 
+  // اكتشاف اسم دالة الاستنساخ الحقيقية من إعدادات المساحة
+  let apiEndpoint = "/gradio_api/call/predict";
+  try {
+    const cfgRes = await fetch(baseUrl + "/config", { headers: authHeaders });
+    if (cfgRes.ok) {
+      const cfg = await cfgRes.json();
+      const dep = (cfg.dependencies || []).find(
+        (d) => d.api_name && (d.api_name.includes("vc") || d.api_name.includes("predict") || d.api_name.includes("infer"))
+      );
+      if (dep && dep.api_name) {
+        apiEndpoint = `/gradio_api/call/${dep.api_name.replace(/^\//, "")}`;
+      }
+    }
+  } catch (_) {}
+
   const uploadFile = async (bytes, mime, filename) => {
     const fd = new FormData();
     fd.append("files", new Blob([bytes], { type: mime }), filename);
@@ -36,7 +51,7 @@ async function cloneWithSeedVC(sourceBytes, sourceMime, refBytes, refMime, hfTok
       body: fd,
     });
     if (!upRes.ok) {
-      throw new Error(`تعذر رفع الملف الصوتي إلى محرك الاستنساخ (${upRes.status})`);
+      throw new Error(`فشل رفع الملف الصوتي إلى محرك الاستنساخ (${upRes.status})`);
     }
     const paths = await upRes.json();
     return { path: paths[0], orig_name: filename, meta: { _type: "gradio.FileData" } };
@@ -45,29 +60,30 @@ async function cloneWithSeedVC(sourceBytes, sourceMime, refBytes, refMime, hfTok
   const srcFile = await uploadFile(sourceBytes, sourceMime, "source.wav");
   const refFile = await uploadFile(refBytes, refMime, "reference.wav");
 
-  const initRes = await fetch(baseUrl + "/gradio_api/call/predict", {
+  const initRes = await fetch(baseUrl + apiEndpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders },
     body: JSON.stringify({
       data: [
         srcFile,
         refFile,
-        30,    // خطوات جودة عالية لاستنساخ أدق
+        25,    // خطوات الجودة
         1.0,   // طول المقطع
-        0.75,  // قوة مطابقة البصمة الصوتية المرجعية
-        0,     // بدون تغيير طبقة إجباري
-        true,  // الحفاظ على المشاعر والهمسات والتنهيد
+        0.7,   // قوة مطابقة البصمة الصوتية
+        0,     // بدون تغيير طبقة
+        true,  // الحفاظ على المشاعر والهمسات
         true   // ضبط التردد تلقائياً
       ],
     }),
   });
 
   if (!initRes.ok) {
-    throw new Error("خادم استنساخ الصوت مزدحم حالياً، يرجى المحاولة بعد قليل");
+    const errText = await initRes.text();
+    throw new Error(`محرك الاستنساخ غير جاهز (${initRes.status}): ${errText.slice(0, 120)}`);
   }
 
   const { event_id } = await initRes.json();
-  const resultRes = await fetch(baseUrl + `/gradio_api/call/predict/${event_id}`, {
+  const resultRes = await fetch(baseUrl + `${apiEndpoint}/${event_id}`, {
     headers: authHeaders,
   });
 
@@ -89,7 +105,7 @@ async function cloneWithSeedVC(sourceBytes, sourceMime, refBytes, refMime, hfTok
     }
   }
 
-  throw new Error("لم تكتمل عملية الاستنساخ، تأكد أن العينة المرجعية واضحة ومدتها بين 4 و 15 ثانية");
+  throw new Error(`رد محرك الاستنساخ (${apiEndpoint}): ${streamText.slice(0, 180)}`);
 }
 
 export async function handleVoiceTransform({
@@ -103,13 +119,11 @@ export async function handleVoiceTransform({
 }) {
   const safeMime = cleanAudioMimeType(mimeType);
 
-  // وضع الاستنساخ الحقيقي: يعتمد حصراً على العينة المرجعية دون أي أصوات افتراضية
   if (refAudioBytes && refAudioBytes.byteLength >= 500) {
     const safeRefMime = cleanAudioMimeType(refMimeType);
     return await cloneWithSeedVC(audioBytes, safeMime, refAudioBytes, safeRefMime, env?.HF_TOKEN);
   }
 
-  // وضع تغيير الصوت إلى إحدى الشخصيات الصوتية
   const keys = [
     env?.GEMINI_API_KEY,
     env?.GEMINI_API_KEY_2,
