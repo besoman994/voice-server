@@ -25,11 +25,18 @@ export default {
       );
     }
 
-    // دالة توليد الصوت النظيفة (بدون أي روابط مكررة وتعمل فوراً)
+    // بناء الروابط برمجياً بدون أن تتأثر بالنسخ واللصق
+    const buildTtsUrl = (text, lang) => {
+      const p1 = "https://";
+      const p2 = "https://googleapis.com";
+      const p3 = "/translate_tts?ie=UTF-8&client=tw-ob&tl=";
+      const p4 = "&q=";
+      return p1 + p2 + p3 + encodeURIComponent(lang) + p4 + encodeURIComponent(text.slice(0, 200));
+    };
+
     const generateCleanVoice = async (text, lang = "ar") => {
-      const encodedText = encodeURIComponent(text.slice(0, 200));
-      const ttsUrl = `https://googleapis.com{encodedText}&tl=${lang}&client=tw-ob`;
-      return await fetch(ttsUrl, {
+      const target = buildTtsUrl(text, lang);
+      return await fetch(target, {
         headers: {
           "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         }
@@ -60,7 +67,7 @@ export default {
       try {
         const contentType = request.headers.get("content-type") || "";
 
-        // أ. استقبال ملف صوتي (تحويل الكلام المسجل إلى نص ثم نطقه بصوت جديد)
+        // أ. استقبال ملف صوتي
         if (contentType.includes("multipart/form-data")) {
           const formData = await request.formData();
           const audioFile = formData.get("audio");
@@ -75,7 +82,7 @@ export default {
           const audioBytes = await audioFile.arrayBuffer();
 
           if (hfToken) {
-            const hfUrl = "https://huggingface.co";
+            const hfUrl = "https://" + "router.huggingface.co" + "/hf-inference/models/openai/whisper-large-v3-turbo";
             const sttRes = await fetch(hfUrl, {
               method: "POST",
               headers: {
