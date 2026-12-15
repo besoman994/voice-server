@@ -27,18 +27,12 @@ export async function handleVoiceTransform({
   styleInstruction = "",
   refAudioBytes = null,
   refMimeType = null,
-  geminiKey,
+  env,
 }) {
-  if (!geminiKey) {
-    throw new Error("مفتاح GEMINI_API_KEY غير موجود");
+  const keys = [env?.GEMINI_API_KEY, env?.GEMINI_API_KEY_2, env?.GEMINI_API_KEY_3].filter(Boolean);
+  if (keys.length === 0) {
+    throw new Error("لا يوجد أي مفتاح GEMINI_API_KEY في إعدادات Cloudflare");
   }
-
-  const p1 = "https://";
-  const p2 = "generativelanguage." + "googleapis.com";
-  const p3 = "/v1beta/models/";
-  const modelName = "gemini-3.5-flash-lite";
-  const p4 = ":generateContent?key=" + geminiKey;
-  const analyzeEndpoint = p1 + p2 + p3 + modelName + p4;
 
   const userAudioB64 = arrayBufferToBase64(audioBytes);
   const safeMime = cleanAudioMimeType(mimeType);
@@ -51,8 +45,8 @@ export async function handleVoiceTransform({
       },
     },
     {
-      text: `استمع للتسجيل الصوتي بدقة وأعد النتيجة بصيغة JSON فقط بهذا الشكل الدقيق دون أي نص إضافي:
-{"spoken_text": "الكلام المنطوق بالضبط كما قاله المتحدث", "emotion_style": "وصف قصير لنبرة الأداء مثل همس ناعم أو تنهيد أو ضحك خفيف"}`,
+      text: `استمع للتسجيل الصوتي بدقة وأعد النتيجة بصيغة JSON فقط بهذا الشكل الدقيق:
+{"spoken_text": "الكلام المنطوق بالضبط كما قاله المتحدث", "detected_tone": "صف نبرة المتحدث الحقيقية فقط مثل: نبرة طبيعية واضحة، أو صوت جهوري، أو همس، أو ضحك، أو حماس - لا تكتب همس إلا إذا كان المتحدث يهمس فعلاً"}`,
     },
   ];
 
@@ -66,27 +60,45 @@ export async function handleVoiceTransform({
       },
     });
     parts[parts.length - 1].text = `الملف الصوتي الأول هو الصوت المرجعي، والثاني هو التسجيل المطلوب تحويله. أعد النتيجة بصيغة JSON فقط بهذا الشكل:
-{"spoken_text": "كلام الملف الثاني بالضبط", "emotion_style": "وصف قصير يجمع بين خامة الصوت المرجعي ونبرة الملف الثاني من همس أو تنهيد"}`;
+{"spoken_text": "كلام الملف الثاني بالضبط", "detected_tone": "صف أسلوب الصوت المرجعي مع نبرة الملف الثاني الحقيقية دون افتراض الهمس إلا إذا كان موجوداً فعلاً"}`;
   }
 
-  const analysisRes = await fetch(analyzeEndpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [{ parts }],
-      generationConfig: { responseMimeType: "application/json" },
-    }),
-  });
+  let rawJson = "{}";
+  let lastErr = "تعذر تحليل الصوت";
 
-  if (!analysisRes.ok) {
-    const errText = await analysisRes.text();
-    throw new Error(`فشل تحليل الصوت (${analysisRes.status}): ${errText}`);
+  for (const apiKey of keys) {
+    const p1 = "https://";
+    const p2 = "generativelanguage." + "googleapis.com";
+    const p3 = "/v1beta/models/";
+    const modelName = "gemini-3.5-flash-lite";
+    const p4 = ":generateContent?key=" + apiKey;
+    const analyzeEndpoint = p1 + p2 + p3 + modelName + p4;
+
+    const analysisRes = await fetch(analyzeEndpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts }],
+        generationConfig: { responseMimeType: "application/json" },
+      }),
+    });
+
+    if (analysisRes.ok) {
+      const analysisData = await analysisRes.json();
+      rawJson = analysisData?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+      lastErr = null;
+      break;
+    } else {
+      lastErr = await analysisRes.text();
+      if (analysisRes.status !== 429) break;
+    }
   }
 
-  const analysisData = await analysisRes.json();
-  const rawJson = analysisData?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+  if (lastErr) {
+    throw new Error(`فشل تحليل الصوت: ${lastErr}`);
+  }
 
-  let parsed = { spoken_text: "مرحباً بك", emotion_style: "" };
+  let parsed = { spoken_text: "مرحباً بك", detected_tone: "نبرة طبيعية واضحة" };
   try {
     parsed = JSON.parse(rawJson);
   } catch (_) {
@@ -94,7 +106,8 @@ export async function handleVoiceTransform({
   }
 
   const cleanText = parsed.spoken_text || "مرحباً بك";
-  const combinedStyle = [styleInstruction, parsed.emotion_style].filter(Boolean).join(" - ");
+  // إذا اختار المستخدم أسلوباً محدداً من القائمة نطبقه هو، وإلا نلتزم بنبرته الحقيقية المكتشفة
+  const finalStyle = styleInstruction ? styleInstruction : parsed.detected_tone;
 
-  return await handleTextToSpeech(cleanText, targetVoice, combinedStyle, geminiKey);
+  return await handleTextToSpeech(cleanText, targetVoice, finalStyle, env);
 }
