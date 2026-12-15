@@ -1,4 +1,4 @@
-import { handleTextToSpeech } from "./tts.js";
+import { pcmToWav } from "./tts.js";
 
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -20,28 +20,10 @@ function cleanAudioMimeType(rawMime) {
   return "audio/mp3";
 }
 
-// استماع احتياطي مجاني عبر Hugging Face Whisper إذا انتهت حصة Gemini
-async function transcribeWithHuggingFace(audioBytes, mimeType, hfToken) {
-  if (!hfToken) throw new Error("لا يوجد مفتاح HF_TOKEN");
-  const protocol = "https://";
-  const endpoint = protocol + "router.huggingface." + "co/hf-inference/models/openai/whisper-large-v3-turbo";
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${hfToken}`,
-      "Content-Type": cleanAudioMimeType(mimeType),
-    },
-    body: audioBytes,
-  });
-  if (!res.ok) throw new Error(`فشل Whisper (${res.status})`);
-  const data = await res.json();
-  return data.text || "مرحباً بك";
-}
-
 export async function handleVoiceTransform({
   audioBytes,
   mimeType,
-  targetVoice = "Aoede",
+  targetVoice = "Kore",
   styleInstruction = "",
   env,
 }) {
@@ -53,69 +35,84 @@ export async function handleVoiceTransform({
     env?.GEMINI_API_KEY_5,
   ].filter(Boolean);
 
+  if (keys.length === 0) {
+    throw new Error("لا يوجد أي مفتاح GEMINI_API_KEY في إعدادات Cloudflare");
+  }
+
+  // تحويل أسماء أصوات Hugging Face إلى أقرب صوت بشري واضح في Gemini
+  let geminiVoice = targetVoice;
+  if (targetVoice && targetVoice.startsWith("hf:")) {
+    const isFemale =
+      targetVoice.includes("Amany") ||
+      targetVoice.includes("Salma") ||
+      targetVoice.includes("Zariyah") ||
+      targetVoice.includes("Emma");
+    geminiVoice = isFemale ? "Kore" : "Charon";
+  }
+
   const userAudioB64 = arrayBufferToBase64(audioBytes);
   const safeMime = cleanAudioMimeType(mimeType);
 
-  const parts = [
-    {
-      inlineData: {
-        mimeType: safeMime,
-        data: userAudioB64,
-      },
-    },
-    {
-      text: `استمع للتسجيل الصوتي بدقة وأعد النتيجة بصيغة JSON فقط بهذا الشكل الدقيق:
-{"spoken_text": "الكلام المنطوق بالضبط كما قاله المتحدث", "detected_tone": "صف نبرة المتحدث الحقيقية فقط مثل: نبرة طبيعية واضحة، أو صوت جهوري، أو همس، أو ضحك، أو حماس"}`,
-    },
-  ];
+  const instruction = styleInstruction
+    ? `استمع جيداً للتسجيل الصوتي المرفق، وأعد نطق نفس الكلام بالضبط وبنفس السرعة والإيقاع والتوقفات، ولكن بصوت الشخصية المختارة وبأسلوب (${styleInstruction}) وبوضوح تام دون همس أو تقطيع:`
+    : `استمع جيداً للتسجيل الصوتي المرفق، وأعد نطق نفس الكلام بالضبط وبنفس اللهجة والسرعة والإيقاع والمشاعر الموجودة في التسجيل الأصلي، بصوت بشري واضح ومتصل تماماً دون همس أو تقطيع:`;
 
-  let rawJson = null;
-  let lastErr = "تعذر تحليل الصوت";
+  let lastError = "تعذر تحويل الصوت مباشرة";
 
   for (const apiKey of keys) {
-    const p1 = "https://";
-    const p2 = "generativelanguage." + "googleapis.com";
-    const p3 = "/v1beta/models/";
-    const modelName = "gemini-3.5-flash-lite";
-    const p4 = ":generateContent?key=" + apiKey;
-    const analyzeEndpoint = p1 + p2 + p3 + modelName + p4;
-
-    const analysisRes = await fetch(analyzeEndpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts }],
-        generationConfig: { responseMimeType: "application/json" },
-      }),
-    });
-
-    if (analysisRes.ok) {
-      const analysisData = await analysisRes.json();
-      rawJson = analysisData?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-      lastErr = null;
-      break;
-    } else {
-      lastErr = await analysisRes.text();
-      if (analysisRes.status !== 429) break;
-    }
-  }
-
-  let cleanText = "مرحباً بك";
-  let detectedTone = "نبرة طبيعية واضحة";
-
-  if (rawJson) {
     try {
-      const parsed = JSON.parse(rawJson);
-      cleanText = parsed.spoken_text || cleanText;
-      detectedTone = parsed.detected_tone || detectedTone;
-    } catch (_) {
-      cleanText = rawJson;
+      const protocol = "https://";
+      const host = "generativelanguage." + "googleapis.com";
+      const endpoint =
+        protocol +
+        host +
+        "/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=" +
+        apiKey;
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: instruction },
+                { inlineData: { mimeType: safeMime, data: userAudioB64 } },
+              ],
+            },
+          ],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: geminiVoice },
+              },
+            },
+          },
+        }),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        const base64Audio =
+          data?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        if (base64Audio) {
+          const binaryStr = atob(base64Audio);
+          const pcmBytes = new Uint8Array(binaryStr.length);
+          for (let i = 0; i < binaryStr.length; i++) {
+            pcmBytes[i] = binaryStr.charCodeAt(i);
+          }
+          return pcmToWav(pcmBytes.buffer, 24000);
+        }
+      } else {
+        const errText = await res.text();
+        lastError = `Gemini (${res.status}): ${errText}`;
+        if (res.status !== 429) break;
+      }
+    } catch (e) {
+      lastError = e.message;
     }
-  } else {
-    // التبديل التلقائي إلى Whisper على Hugging Face عند انتهاء رصيد Gemini
-    cleanText = await transcribeWithHuggingFace(audioBytes, mimeType, env?.HF_TOKEN);
   }
 
-  const finalStyle = styleInstruction ? styleInstruction : detectedTone;
-  return await handleTextToSpeech(cleanText, targetVoice, finalStyle, env);
+  throw new Error(lastError);
 }
