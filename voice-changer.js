@@ -1,4 +1,4 @@
-import { pcmToWav } from "./tts.js";
+import { handleTextToSpeech } from "./tts.js";
 
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -39,80 +39,77 @@ export async function handleVoiceTransform({
     throw new Error("لا يوجد أي مفتاح GEMINI_API_KEY في إعدادات Cloudflare");
   }
 
-  // تحويل أسماء أصوات Hugging Face إلى أقرب صوت بشري واضح في Gemini
-  let geminiVoice = targetVoice;
+  // توجيه أصوات Hugging Face إلى أقرب صوت بشري واضح وغير همّاس في Gemini
+  let finalVoice = targetVoice;
   if (targetVoice && targetVoice.startsWith("hf:")) {
     const isFemale =
       targetVoice.includes("Amany") ||
       targetVoice.includes("Salma") ||
       targetVoice.includes("Zariyah") ||
       targetVoice.includes("Emma");
-    geminiVoice = isFemale ? "Kore" : "Charon";
+    finalVoice = isFemale ? "Kore" : "Charon";
   }
 
   const userAudioB64 = arrayBufferToBase64(audioBytes);
   const safeMime = cleanAudioMimeType(mimeType);
 
-  const instruction = styleInstruction
-    ? `استمع جيداً للتسجيل الصوتي المرفق، وأعد نطق نفس الكلام بالضبط وبنفس السرعة والإيقاع والتوقفات، ولكن بصوت الشخصية المختارة وبأسلوب (${styleInstruction}) وبوضوح تام دون همس أو تقطيع:`
-    : `استمع جيداً للتسجيل الصوتي المرفق، وأعد نطق نفس الكلام بالضبط وبنفس اللهجة والسرعة والإيقاع والمشاعر الموجودة في التسجيل الأصلي، بصوت بشري واضح ومتصل تماماً دون همس أو تقطيع:`;
+  const parts = [
+    {
+      inlineData: {
+        mimeType: safeMime,
+        data: userAudioB64,
+      },
+    },
+    {
+      text: `استمع للتسجيل الصوتي بدقة وأعد النتيجة بصيغة JSON فقط بهذا الشكل:
+{"spoken_text": "اكتب الكلام المنطوق بالضبط وبنفس اللهجة دون تقطيع أو تغيير", "detected_tone": "صف سرعة المتحدث ونبرته مثل: نطق متصل وسريع وواضح جداً، أو نبرة حماسية قوية، أو حديث طبيعي متدفق"}`,
+    },
+  ];
 
-  let lastError = "تعذر تحويل الصوت مباشرة";
+  let rawJson = "{}";
+  let lastErr = "تعذر تحليل الصوت";
 
   for (const apiKey of keys) {
-    try {
-      const protocol = "https://";
-      const host = "generativelanguage." + "googleapis.com";
-      const endpoint =
-        protocol +
-        host +
-        "/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=" +
-        apiKey;
+    const p1 = "https://";
+    const p2 = "generativelanguage." + "googleapis.com";
+    const p3 = "/v1beta/models/gemini-2.5-flash:generateContent?key=";
+    const analyzeEndpoint = p1 + p2 + p3 + apiKey;
 
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: instruction },
-                { inlineData: { mimeType: safeMime, data: userAudioB64 } },
-              ],
-            },
-          ],
-          generationConfig: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: geminiVoice },
-              },
-            },
-          },
-        }),
-      });
+    const analysisRes = await fetch(analyzeEndpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts }],
+        generationConfig: { responseMimeType: "application/json" },
+      }),
+    });
 
-      if (res.ok) {
-        const data = await res.json();
-        const base64Audio =
-          data?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-        if (base64Audio) {
-          const binaryStr = atob(base64Audio);
-          const pcmBytes = new Uint8Array(binaryStr.length);
-          for (let i = 0; i < binaryStr.length; i++) {
-            pcmBytes[i] = binaryStr.charCodeAt(i);
-          }
-          return pcmToWav(pcmBytes.buffer, 24000);
-        }
-      } else {
-        const errText = await res.text();
-        lastError = `Gemini (${res.status}): ${errText}`;
-        if (res.status !== 429) break;
-      }
-    } catch (e) {
-      lastError = e.message;
+    if (analysisRes.ok) {
+      const analysisData = await analysisRes.json();
+      rawJson = analysisData?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+      lastErr = null;
+      break;
+    } else {
+      lastErr = await analysisRes.text();
+      if (analysisRes.status !== 429) break;
     }
   }
 
-  throw new Error(lastError);
+  if (lastErr) {
+    throw new Error(`فشل تحليل الصوت: ${lastErr}`);
+  }
+
+  let parsed = { spoken_text: "مرحباً بك", detected_tone: "نطق متصل وواضح وطبيعي" };
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (_) {
+    parsed.spoken_text = rawJson;
+  }
+
+  const cleanText = parsed.spoken_text || "مرحباً بك";
+  const finalStyle = styleInstruction
+    ? styleInstruction
+    : `${parsed.detected_tone}، بصوت واضح متصل وسلس بدون همس أو تبطيء`;
+
+  return await handleTextToSpeech(cleanText, finalVoice, finalStyle, env);
 }
