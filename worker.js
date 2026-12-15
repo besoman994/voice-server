@@ -11,110 +11,114 @@ export default {
     }
 
     const url = new URL(request.url);
+    const geminiKey = env.GEMINI_API_KEY;
     const hfToken = env.HF_TOKEN;
 
-    // 1. فحص حالة السيرفر
+    // 1. فحص حالة السيرفر والمفاتيح
     if (url.pathname === "/" || url.pathname === "/status") {
       return new Response(
         JSON.stringify({
           status: "online",
-          message: "سيرفر الصوت الاحترافي يعمل بنجاح!",
-          tokenConfigured: Boolean(hfToken),
+          message: "سيرفر الصوت الاحترافي (Gemini + Seed-VC) يعمل بنجاح!",
+          geminiReady: Boolean(geminiKey),
+          hfReady: Boolean(hfToken),
         }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
-    // دالة ذكية تقرأ قائمة الأصوات الحقيقية من مساحة innoai/Edge-TTS-Text-to-Speech ثم تولّد الصوت
-    const callVerifiedEdgeTts = async (text, preferEnglish = false) => {
+    // دالة تحويل الصوت الخام (PCM 24kHz) القادم من Gemini إلى ملف WAV جاهز للتشغيل
+    const pcmToWav = (pcmBytes, sampleRate = 24000) => {
+      const numChannels = 1;
+      const bitsPerSample = 16;
+      const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+      const blockAlign = (numChannels * bitsPerSample) / 8;
+      const dataSize = pcmBytes.byteLength;
+      const buffer = new ArrayBuffer(44 + dataSize);
+      const view = new DataView(buffer);
+
+      const writeString = (offset, str) => {
+        for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+      };
+
+      writeString(0, "RIFF");
+      view.setUint32(4, 36 + dataSize, true);
+      writeString(8, "WAVE");
+      writeString(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, numChannels, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, byteRate, true);
+      view.setUint16(32, blockAlign, true);
+      view.setUint16(34, bitsPerSample, true);
+      writeString(36, "data");
+      view.setUint32(40, dataSize, true);
+
+      new Uint8Array(buffer, 44).set(new Uint8Array(pcmBytes));
+      return buffer;
+    };
+
+    // دالة توليد الصوت البشري السينمائي عبر Google Gemini TTS
+    const generateGeminiVoice = async (text, voiceName = "Charon", stylePrompt = "") => {
+      if (!geminiKey) {
+        throw new Error("مفتاح GEMINI_API_KEY غير موجود في إعدادات Cloudflare");
+      }
+
       const protocol = "https://";
-      const baseUrl = protocol + "innoai-" + "edge-tts-text-to-speech." + "hf.space";
-      const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
+      const host = "generativelanguage." + "googleapis.com";
+      const modelPath = "/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=" + geminiKey;
+      const endpoint = protocol + host + modelPath;
 
-      // قراءة إعدادات المساحة للحصول على اسم الصوت المطابق 100% للقائمة
-      let selectedVoice = preferEnglish
-        ? "en-US-AndrewNeural - English (United States)"
-        : "ar-SA-HamedNeural - Arabic (Saudi Arabia)";
+      const promptText = stylePrompt
+        ? `اقرأ النص التالي بأسلوب (${stylePrompt}) وبمشاعر طبيعية حقيقية:\n${text}`
+        : `اقرأ النص التالي بصوت بشري طبيعي معبر ودافئ:\n${text}`;
 
-      try {
-        const cfgRes = await fetch(baseUrl + "/config", { headers: authHeaders });
-        if (cfgRes.ok) {
-          const cfg = await cfgRes.json();
-          const comp = (cfg.components || []).find(
-            (c) => c.props && Array.isArray(c.props.choices) && c.props.choices.some((ch) => String(ch).includes("Neural"))
-          );
-          if (comp) {
-            const choices = comp.props.choices.map((c) => (Array.isArray(c) ? c[0] : c));
-            const match = choices.find((c) =>
-              preferEnglish ? String(c).includes("en-US-Andrew") || String(c).includes("en-US-Jenny") : String(c).includes("ar-SA-Hamed") || String(c).includes("ar-")
-            );
-            if (match) selectedVoice = match;
-          }
-        }
-      } catch (_) {}
-
-      // إرسال الطلب بالمعاملات الصحيحة
-      const initRes = await fetch(baseUrl + "/gradio_api/call/tts_interface", {
+      const res = await fetch(endpoint, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...authHeaders,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          data: [text, selectedVoice, 0, 0]
+          contents: [{ parts: [{ text: promptText }] }],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: voiceName,
+                },
+              },
+            },
+          },
         }),
       });
 
-      if (!initRes.ok) {
-        const errText = await initRes.text();
-        throw new Error(`فشل بدء الطلب (${initRes.status}): ${errText}`);
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(`خطأ من Gemini (${res.status}): ${errText}`);
       }
 
-      const initData = await initRes.json();
-      const eventId = initData.event_id;
+      const data = await res.json();
+      const base64Audio = data?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
 
-      const resultRes = await fetch(baseUrl + `/gradio_api/call/tts_interface/${eventId}`, {
-        headers: authHeaders,
-      });
-
-      const streamText = await resultRes.text();
-      const lines = streamText.split("\n");
-      let audioUrl = null;
-
-      for (const line of lines) {
-        if (line.startsWith("data: ")) {
-          try {
-            const parsed = JSON.parse(line.slice(6));
-            if (Array.isArray(parsed) && parsed[0]) {
-              audioUrl = typeof parsed[0] === "string" ? parsed[0] : parsed[0].url;
-            }
-          } catch (_) {}
-        }
+      if (!base64Audio) {
+        throw new Error("لم يُرجع Gemini بيانات صوتية");
       }
 
-      if (!audioUrl) {
-        throw new Error(`الصوت المختار: ${selectedVoice} | رد المساحة: ${streamText.slice(0, 250)}`);
+      const binaryStr = atob(base64Audio);
+      const pcmBytes = new Uint8Array(binaryStr.length);
+      for (let i = 0; i < binaryStr.length; i++) {
+        pcmBytes[i] = binaryStr.charCodeAt(i);
       }
 
-      if (audioUrl.startsWith("/")) {
-        audioUrl = baseUrl + audioUrl;
-      }
-
-      return await fetch(audioUrl, { headers: authHeaders });
+      return pcmToWav(pcmBytes.buffer, 24000);
     };
 
     // 2. مسار الاختبار المباشر من المتصفح
     if (url.pathname === "/test") {
       try {
-        const audioRes = await callVerifiedEdgeTts("مرحباً بك، هذا هو الصوت البشري الاحترافي الجديد لتطبيقك!", false);
-        if (audioRes.ok) {
-          return new Response(
-            JSON.stringify({ success: true, message: "الصوت البشري الاحترافي يعمل بنجاح 100%!" }),
-            { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
+        const wavBuffer = await generateGeminiVoice("أهلاً بك، هذا هو صوت جيمناي السينمائي الاحترافي، يعمل الآن بنجاح تام!", "Charon");
         return new Response(
-          JSON.stringify({ success: false, status: audioRes.status }),
+          JSON.stringify({ success: true, message: "صوت جيمناي الاحترافي (10/10) يعمل بنجاح!", size: wavBuffer.byteLength }),
           { headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       } catch (e) {
@@ -150,16 +154,16 @@ export default {
 
         const body = await request.json();
         const textToSpeak = body.text || (body.payload && body.payload.inputs) || "مرحباً بك";
-        const isEnglish = /^[A-Za-z0-9\s.,!?'"-]+$/.test(textToSpeak.trim());
+        const voiceName = body.voice || "Charon";
+        const stylePrompt = body.style || "";
 
-        const audioRes = await callVerifiedEdgeTts(textToSpeak, isEnglish);
-        const resultBuffer = await audioRes.arrayBuffer();
+        const wavBuffer = await generateGeminiVoice(textToSpeak, voiceName, stylePrompt);
 
-        return new Response(resultBuffer, {
+        return new Response(wavBuffer, {
           status: 200,
           headers: {
             ...corsHeaders,
-            "Content-Type": "audio/mpeg",
+            "Content-Type": "audio/wav",
           },
         });
       } catch (err) {
