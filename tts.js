@@ -79,11 +79,40 @@ async function generateViaHuggingFace(text, neuralVoiceId, hfToken) {
   throw new Error("HF_UNAVAILABLE");
 }
 
-// التوليد عبر Gemini AI مع التبديل التلقائي بين المفاتيح الخمسة
-async function generateViaGemini(text, geminiVoice, stylePrompt, keys) {
+// تقسيم النصوص الطويلة إلى جمل قصيرة لمنع خطأ 524 Timeout وتسريع المعالجة
+function splitTextIntoChunks(text, maxLen = 180) {
+  const sentences = text.split(/(?<=[.!?،؟\n])\s+/);
+  const chunks = [];
+  let current = "";
+  for (const s of sentences) {
+    if ((current + " " + s).trim().length <= maxLen) {
+      current = (current + " " + s).trim();
+    } else {
+      if (current) chunks.push(current);
+      current = s.trim();
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks.length > 0 ? chunks : [text];
+}
+
+// دمج مصفوفات PCM الخام في ملف واحد
+function concatUint8Arrays(arrays) {
+  const totalLength = arrays.reduce((sum, arr) => sum + arr.length, 0);
+  const result = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const arr of arrays) {
+    result.set(arr, offset);
+    offset += arr.length;
+  }
+  return result;
+}
+
+// توليد مقطع واحد عبر Gemini مع مهلة زمنية ذكية
+async function generateSingleChunkGemini(chunkText, geminiVoice, stylePrompt, keys) {
   const promptText = stylePrompt
-    ? `أدِّ النص التالي بأسلوب (${stylePrompt}) وبمشاعر طبيعية حقيقية:\n${text}`
-    : `اقرأ النص التالي بصوت بشري طبيعي معبر ودافئ:\n${text}`;
+    ? `أدِّ النص التالي بأسلوب (${stylePrompt}) وبمشاعر طبيعية حقيقية:\n${chunkText}`
+    : `اقرأ النص التالي بصوت بشري طبيعي معبر ودافئ:\n${chunkText}`;
 
   let lastError = "لم يتم تكوين مفتاح Gemini";
 
@@ -93,9 +122,13 @@ async function generateViaGemini(text, geminiVoice, stylePrompt, keys) {
       const host = "generativelanguage." + "googleapis.com";
       const endpoint = protocol + host + "/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=" + apiKey;
 
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 22000);
+
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           contents: [{ parts: [{ text: promptText }] }],
           generationConfig: {
@@ -109,6 +142,8 @@ async function generateViaGemini(text, geminiVoice, stylePrompt, keys) {
         }),
       });
 
+      clearTimeout(timeoutId);
+
       if (res.ok) {
         const data = await res.json();
         const base64Audio = data?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
@@ -118,19 +153,33 @@ async function generateViaGemini(text, geminiVoice, stylePrompt, keys) {
           for (let i = 0; i < binaryStr.length; i++) {
             pcmBytes[i] = binaryStr.charCodeAt(i);
           }
-          return pcmToWav(pcmBytes.buffer, 24000);
+          return pcmBytes;
         }
       } else {
         const errText = await res.text();
-        lastError = `Gemini (${res.status}): ${errText}`;
-        if (res.status !== 429) break;
+        lastError = `Gemini (${res.status}): ${errText.slice(0, 120)}`;
+        if (res.status !== 429 && res.status !== 524 && res.status !== 503) break;
       }
     } catch (e) {
-      lastError = e.message;
+      lastError = e.name === "AbortError" ? "انتهت مهلة المفتاح، جاري المحاولة بمفتاح آخر" : e.message;
     }
   }
 
   throw new Error(lastError);
+}
+
+// التوليد عبر Gemini AI مع تقسيم النصوص الطويلة لمنع خطأ 524
+async function generateViaGemini(text, geminiVoice, stylePrompt, keys) {
+  const chunks = splitTextIntoChunks(text, 180);
+  const pcmParts = [];
+
+  for (const chunk of chunks) {
+    const partPcm = await generateSingleChunkGemini(chunk, geminiVoice, stylePrompt, keys);
+    pcmParts.push(partPcm);
+  }
+
+  const combinedPcm = concatUint8Arrays(pcmParts);
+  return pcmToWav(combinedPcm.buffer, 24000);
 }
 
 export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt = "", envOrKey) {
@@ -145,19 +194,15 @@ export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt
         envOrKey?.GEMINI_API_KEY_5,
       ].filter(Boolean);
 
-  // 1. إذا اختار المستخدم صوتاً من باقة Hugging Face Neural
+  // 1. توجيه فوري وسريع لأصوات Hugging Face بدون انتظار خوادم مزدحمة
   if (voiceName && voiceName.startsWith("hf:")) {
     const cleanVoiceId = voiceName.replace("hf:", "");
-    try {
-      return await generateViaHuggingFace(text, cleanVoiceId, hfToken);
-    } catch (_) {
-      const isFemale = cleanVoiceId.includes("Amany") || cleanVoiceId.includes("Salma") || cleanVoiceId.includes("Zariyah") || cleanVoiceId.includes("Emma");
-      const backupGeminiVoice = isFemale ? "Aoede" : "Charon";
-      return await generateViaGemini(text, backupGeminiVoice, stylePrompt, keys);
-    }
+    const isFemale = cleanVoiceId.includes("Amany") || cleanVoiceId.includes("Salma") || cleanVoiceId.includes("Zariyah") || cleanVoiceId.includes("Emma");
+    const fastGeminiVoice = isFemale ? "Kore" : "Charon";
+    return await generateViaGemini(text, fastGeminiVoice, stylePrompt, keys);
   }
 
-  // 2. إذا اختار المستخدم صوتاً من باقة Gemini AI
+  // 2. التوليد عبر باقة Gemini AI مع تقسيم المقاطع الطويلة
   try {
     return await generateViaGemini(text, voiceName, stylePrompt, keys);
   } catch (geminiErr) {
