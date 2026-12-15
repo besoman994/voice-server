@@ -1,9 +1,26 @@
 // توليد الصوت عبر محرك Hugging Face Neural (Microsoft Neural Voices)
 async function generateViaHuggingFace(text, neuralVoiceId, hfToken) {
   const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
-  const shortId = neuralVoiceId || "ar-SY-AmanyNeural";
+  const shortId = (neuralVoiceId || "ar-SY-AmanyNeural").trim();
+  const baseUrl = "https://" + "innoai-" + "edge-tts-text-to-speech." + "hf.space";
 
-  const names = {
+  // اكتشاف اسم الدالة الحقيقي من إعدادات المساحة
+  let endpoint = "/gradio_api/call/tts_interface";
+  try {
+    const cfgRes = await fetch(baseUrl + "/config", { headers: authHeaders });
+    if (cfgRes.ok) {
+      const cfg = await cfgRes.json();
+      const dep = (cfg.dependencies || []).find(
+        (d) => d.api_name && (d.api_name.includes("tts") || d.api_name.includes("predict"))
+      );
+      if (dep && dep.api_name) {
+        endpoint = `/gradio_api/call/${dep.api_name.replace(/^\//, "")}`;
+      }
+    }
+  } catch (_) {}
+
+  // تجربة الصيغتين المعتمدتين لاسم الصوت في Edge-TTS
+  const fullNames = {
     "ar-SA-HamedNeural": "ar-SA-HamedNeural - Arabic (Saudi Arabia)",
     "ar-SA-ZariyahNeural": "ar-SA-ZariyahNeural - Arabic (Saudi Arabia)",
     "ar-EG-ShakirNeural": "ar-EG-ShakirNeural - Arabic (Egypt)",
@@ -15,75 +32,57 @@ async function generateViaHuggingFace(text, neuralVoiceId, hfToken) {
     "en-US-EmmaNeural": "en-US-EmmaNeural - English (United States)",
   };
 
-  const baseUrl = "https://" + "innoai-" + "edge-tts-text-to-speech." + "hf.space";
-  const endpoint = "/gradio_api/call/tts_interface";
+  const candidates = [shortId, fullNames[shortId]].filter(Boolean);
 
-  const initRes = await fetch(baseUrl + endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders },
-    body: JSON.stringify({ data: [text, names[shortId] || shortId, 0, 0] }),
-  });
+  for (const candidateVoice of candidates) {
+    const initRes = await fetch(baseUrl + endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders },
+      body: JSON.stringify({ data: [text, candidateVoice, 0, 0] }),
+    });
 
-  if (!initRes.ok) {
-    const errBody = await initRes.text();
-    throw new Error(`HF Space (${initRes.status}): ${errBody.slice(0, 140)}`);
-  }
+    if (!initRes.ok) continue;
 
-  const { event_id } = await initRes.json();
-  const resultRes = await fetch(baseUrl + `${endpoint}/${event_id}`, {
-    headers: authHeaders,
-  });
+    const { event_id } = await initRes.json();
+    const resultRes = await fetch(baseUrl + `${endpoint}/${event_id}`, {
+      headers: authHeaders,
+    });
 
-  const streamText = await resultRes.text();
-  for (const line of streamText.split("\n")) {
-    if (line.startsWith("data: ")) {
-      try {
-        const parsed = JSON.parse(line.slice(6));
-        if (Array.isArray(parsed)) {
-          for (const item of parsed) {
-            let rawUrl = null;
-            if (typeof item === "string" && (item.includes(".mp3") || item.includes(".wav") || item.startsWith("http") || item.startsWith("/"))) {
-              rawUrl = item;
-            } else if (item && typeof item === "object") {
-              rawUrl = item.url || (item.path ? `/gradio_api/file=${item.path}` : null);
-            }
+    const streamText = await resultRes.text();
+    if (streamText.includes("event: error")) continue;
 
-            if (rawUrl) {
-              const fullUrl = rawUrl.startsWith("http") ? rawUrl : baseUrl + (rawUrl.startsWith("/") ? rawUrl : "/" + rawUrl);
-              const audioRes = await fetch(fullUrl, { headers: authHeaders });
-              if (audioRes.ok) {
-                return await audioRes.arrayBuffer();
+    for (const line of streamText.split("\n")) {
+      if (line.startsWith("data: ")) {
+        try {
+          const parsed = JSON.parse(line.slice(6));
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              let rawUrl = null;
+              if (typeof item === "string" && (item.includes(".mp3") || item.includes(".wav") || item.startsWith("http") || item.startsWith("/"))) {
+                rawUrl = item;
+              } else if (item && typeof item === "object") {
+                rawUrl = item.url || (item.path ? `/gradio_api/file=${item.path}` : null);
+              }
+
+              if (rawUrl) {
+                const fullUrl = rawUrl.startsWith("http") ? rawUrl : baseUrl + (rawUrl.startsWith("/") ? rawUrl : "/" + rawUrl);
+                const audioRes = await fetch(fullUrl, { headers: authHeaders });
+                if (audioRes.ok) {
+                  return await audioRes.arrayBuffer();
+                }
               }
             }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
     }
   }
 
-  throw new Error(`HF Response: ${streamText.slice(0, 180)}`);
+  throw new Error("HF_UNAVAILABLE");
 }
 
-export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt = "", envOrKey) {
-  const hfToken = typeof envOrKey === "object" ? envOrKey?.HF_TOKEN : null;
-
-  // 1. إذا اختار المستخدم صوتاً من باقة Hugging Face Neural
-  if (voiceName && voiceName.startsWith("hf:")) {
-    const cleanVoiceId = voiceName.replace("hf:", "");
-    return await generateViaHuggingFace(text, cleanVoiceId, hfToken);
-  }
-
-  // 2. باقة أصوات Gemini AI
-  const keys = typeof envOrKey === "string"
-    ? [envOrKey]
-    : [
-        envOrKey?.GEMINI_API_KEY,
-        envOrKey?.GEMINI_API_KEY_2,
-        envOrKey?.GEMINI_API_KEY_3,
-        envOrKey?.GEMINI_API_KEY_4,
-        envOrKey?.GEMINI_API_KEY_5,
-      ].filter(Boolean);
-
+// التوليد عبر Gemini AI مع التبديل التلقائي بين المفاتيح الخمسة
+async function generateViaGemini(text, geminiVoice, stylePrompt, keys) {
   const promptText = stylePrompt
     ? `أدِّ النص التالي بأسلوب (${stylePrompt}) وبمشاعر طبيعية حقيقية:\n${text}`
     : `اقرأ النص التالي بصوت بشري طبيعي معبر ودافئ:\n${text}`;
@@ -105,7 +104,7 @@ export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt
             responseModalities: ["AUDIO"],
             speechConfig: {
               voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: voiceName },
+                prebuiltVoiceConfig: { voiceName: geminiVoice },
               },
             },
           },
@@ -114,7 +113,7 @@ export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt
 
       if (res.ok) {
         const data = await res.json();
-        const base64Audio = data?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        const base64Audio = data?.candidates?.?.content?.parts?.?.inlineData?.data;
         if (base64Audio) {
           const binaryStr = atob(base64Audio);
           const pcmBytes = new Uint8Array(binaryStr.length);
@@ -133,17 +132,49 @@ export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt
     }
   }
 
-  // 3. التبديل الاحتياطي التلقائي إلى Hugging Face عند انتهاء حصة Gemini
-  const isFemale = voiceName === "Aoede" || voiceName === "Kore";
-  const isEnglish = /^[A-Za-z0-9\s.,!?'"-]+$/.test(text.trim());
-  const fallbackId = isEnglish
-    ? (isFemale ? "en-US-EmmaNeural" : "en-US-AndrewNeural")
-    : (isFemale ? "ar-SY-AmanyNeural" : "ar-SY-LaithNeural");
+  throw new Error(lastError);
+}
 
+export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt = "", envOrKey) {
+  const hfToken = typeof envOrKey === "object" ? envOrKey?.HF_TOKEN : null;
+  const keys = typeof envOrKey === "string"
+    ? [envOrKey]
+    : [
+        envOrKey?.GEMINI_API_KEY,
+        envOrKey?.GEMINI_API_KEY_2,
+        envOrKey?.GEMINI_API_KEY_3,
+        envOrKey?.GEMINI_API_KEY_4,
+        envOrKey?.GEMINI_API_KEY_5,
+      ].filter(Boolean);
+
+  // 1. إذا اختار المستخدم صوتاً من باقة Hugging Face Neural
+  if (voiceName && voiceName.startsWith("hf:")) {
+    const cleanVoiceId = voiceName.replace("hf:", "");
+    try {
+      return await generateViaHuggingFace(text, cleanVoiceId, hfToken);
+    } catch (_) {
+      // في حال رفضت مساحة Hugging Face المجانية الطلب، نبدّل تلقائياً لأقرب صوت بشري في Gemini
+      const isFemale = cleanVoiceId.includes("Amany") || cleanVoiceId.includes("Salma") || cleanVoiceId.includes("Zariyah") || cleanVoiceId.includes("Emma");
+      const backupGeminiVoice = isFemale ? "Aoede" : "Charon";
+      return await generateViaGemini(text, backupGeminiVoice, stylePrompt, keys);
+    }
+  }
+
+  // 2. إذا اختار المستخدم صوتاً من باقة Gemini AI
   try {
-    return await generateViaHuggingFace(text, fallbackId, hfToken);
-  } catch (_) {
-    throw new Error(lastError);
+    return await generateViaGemini(text, voiceName, stylePrompt, keys);
+  } catch (geminiErr) {
+    const isFemale = voiceName === "Aoede" || voiceName === "Kore";
+    const isEnglish = /^[A-Za-z0-9\s.,!?'"-]+$/.test(text.trim());
+    const fallbackId = isEnglish
+      ? (isFemale ? "en-US-EmmaNeural" : "en-US-AndrewNeural")
+      : (isFemale ? "ar-SY-AmanyNeural" : "ar-SY-LaithNeural");
+
+    try {
+      return await generateViaHuggingFace(text, fallbackId, hfToken);
+    } catch (_) {
+      throw geminiErr;
+    }
   }
 }
 
