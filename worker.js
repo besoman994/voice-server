@@ -14,14 +14,19 @@ export default {
     }
 
     const url = new URL(request.url);
-    const activeKeysCount = [env.GEMINI_API_KEY, env.GEMINI_API_KEY_2, env.GEMINI_API_KEY_3].filter(Boolean).length;
+    const activeKeysCount = [
+      env.GEMINI_API_KEY,
+      env.GEMINI_API_KEY_2,
+      env.GEMINI_API_KEY_3,
+      env.GEMINI_API_KEY_4,
+      env.GEMINI_API_KEY_5,
+    ].filter(Boolean).length;
 
-    // 1. فحص حالة السيرفر وعدد المفاتيح النشطة
     if (url.pathname === "/" || url.pathname === "/status") {
       return new Response(
         JSON.stringify({
           status: "online",
-          message: "سيرفر الصوت الاحترافي (Multi-Key + Fallback) يعمل بنجاح!",
+          message: "سيرفر الصوت الاحترافي (5 مفاتيح + محرك احتياطي) يعمل بنجاح!",
           activeGeminiKeys: activeKeysCount,
           fallbackReady: Boolean(env.HF_TOKEN),
         }),
@@ -29,11 +34,10 @@ export default {
       );
     }
 
-    // 2. مسار الاختبار السريع
     if (url.pathname === "/test") {
       try {
         const wavBuffer = await handleTextToSpeech(
-          "أهلاً بك، نظام تعدد المفاتيح يعمل بنجاح تام!",
+          "أهلاً بك، نظام الخمسة مفاتيح يعمل بنجاح تام!",
           "Charon",
           "نبرة طبيعية واضحة",
           env
@@ -50,12 +54,10 @@ export default {
       }
     }
 
-    // 3. بوابة الصوت الموحدة للتطبيق
     if (url.pathname === "/api/voice" && request.method === "POST") {
       try {
         const contentType = request.headers.get("content-type") || "";
 
-        // أ. تغيير الصوت والاستنساخ
         if (contentType.includes("multipart/form-data")) {
           const formData = await request.formData();
           const audioFile = formData.get("audio");
@@ -95,7 +97,6 @@ export default {
           });
         }
 
-        // ب. النص إلى صوت
         const body = await request.json();
         const textToSpeak = body.text || (body.payload && body.payload.inputs) || "مرحباً بك";
         const voiceName = body.voice || "Charon";
