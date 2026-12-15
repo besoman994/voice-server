@@ -72,7 +72,7 @@ export async function handleVoiceTransform({
   for (const apiKey of keys) {
     const p1 = "https://";
     const p2 = "generativelanguage." + "googleapis.com";
-    const p3 = "/v1beta/models/gemini-2.5-flash:generateContent?key=";
+    const p3 = "/v1beta/models/gemini-3.5-flash-lite:generateContent?key=";
     const analyzeEndpoint = p1 + p2 + p3 + apiKey;
 
     const analysisRes = await fetch(analyzeEndpoint, {
