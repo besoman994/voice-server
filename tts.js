@@ -1,4 +1,66 @@
+// توليد الصوت عبر محرك Hugging Face Neural (Microsoft Neural Voices)
+async function generateViaHuggingFace(text, neuralVoiceId, hfToken) {
+  const protocol = "https://";
+  const baseUrl = protocol + "innoai-" + "edge-tts-text-to-speech." + "hf.space";
+  const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
+
+  // خريطة الأسماء الكاملة التي يتطلبها محرك Edge TTS على Hugging Face
+  const voiceMap = {
+    "ar-SA-HamedNeural": "ar-SA-HamedNeural - Arabic (Saudi Arabia)",
+    "ar-SA-ZariyahNeural": "ar-SA-ZariyahNeural - Arabic (Saudi Arabia)",
+    "ar-EG-ShakirNeural": "ar-EG-ShakirNeural - Arabic (Egypt)",
+    "ar-EG-SalmaNeural": "ar-EG-SalmaNeural - Arabic (Egypt)",
+    "ar-SY-LaithNeural": "ar-SY-LaithNeural - Arabic (Syria)",
+    "ar-SY-AmanyNeural": "ar-SY-AmanyNeural - Arabic (Syria)",
+    "ar-AE-HamdanNeural": "ar-AE-HamdanNeural - Arabic (United Arab Emirates)",
+    "en-US-AndrewNeural": "en-US-AndrewNeural - English (United States)",
+    "en-US-EmmaNeural": "en-US-EmmaNeural - English (United States)",
+  };
+
+  const fullVoiceName = voiceMap[neuralVoiceId] || "ar-SY-LaithNeural - Arabic (Syria)";
+
+  const initRes = await fetch(baseUrl + "/gradio_api/call/tts_interface", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders },
+    body: JSON.stringify({ data: [text, fullVoiceName, 0, 0] }),
+  });
+
+  if (!initRes.ok) {
+    throw new Error(`محرك Hugging Face غير متاح حالياً (${initRes.status})`);
+  }
+
+  const { event_id } = await initRes.json();
+  const resultRes = await fetch(baseUrl + `/gradio_api/call/tts_interface/${event_id}`, {
+    headers: authHeaders,
+  });
+
+  const streamText = await resultRes.text();
+  for (const line of streamText.split("\n")) {
+    if (line.startsWith("data: ")) {
+      try {
+        const parsed = JSON.parse(line.slice(6));
+        if (Array.isArray(parsed) && parsed[0]) {
+          let audioUrl = typeof parsed[0] === "string" ? parsed[0] : parsed[0].url;
+          if (audioUrl.startsWith("/")) audioUrl = baseUrl + audioUrl;
+          const audioRes = await fetch(audioUrl, { headers: authHeaders });
+          if (audioRes.ok) return await audioRes.arrayBuffer();
+        }
+      } catch (_) {}
+    }
+  }
+  throw new Error("لم يُرجع محرك Hugging Face ملفاً صوتياً");
+}
+
 export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt = "", envOrKey) {
+  const hfToken = typeof envOrKey === "object" ? envOrKey?.HF_TOKEN : null;
+
+  // 1. إذا اختار المستخدم صوتاً من باقة Hugging Face المباشرة (يبدأ بـ hf:)
+  if (voiceName && voiceName.startsWith("hf:")) {
+    const cleanVoiceId = voiceName.replace("hf:", "");
+    return await generateViaHuggingFace(text, cleanVoiceId, hfToken);
+  }
+
+  // 2. إذا اختار صوتاً من باقة Gemini AI
   const keys = typeof envOrKey === "string"
     ? [envOrKey]
     : [
@@ -8,8 +70,6 @@ export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt
         envOrKey?.GEMINI_API_KEY_4,
         envOrKey?.GEMINI_API_KEY_5,
       ].filter(Boolean);
-
-  const hfToken = typeof envOrKey === "object" ? envOrKey?.HF_TOKEN : null;
 
   const promptText = stylePrompt
     ? `أدِّ النص التالي بأسلوب (${stylePrompt}) وبمشاعر طبيعية حقيقية:\n${text}`
@@ -60,44 +120,18 @@ export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt
     }
   }
 
+  // 3. التبديل الاحتياطي التلقائي إلى Hugging Face إذا انتهت حصة Gemini
+  const isFemale = voiceName === "Aoede" || voiceName === "Kore";
+  const isEnglish = /^[A-Za-z0-9\s.,!?'"-]+$/.test(text.trim());
+  const fallbackId = isEnglish
+    ? (isFemale ? "en-US-EmmaNeural" : "en-US-AndrewNeural")
+    : (isFemale ? "ar-SY-AmanyNeural" : "ar-SY-LaithNeural");
+
   try {
-    const protocol = "https://";
-    const baseUrl = protocol + "innoai-" + "edge-tts-text-to-speech." + "hf.space";
-    const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
-    const isFemale = voiceName === "Aoede" || voiceName === "Kore";
-    const isEnglish = /^[A-Za-z0-9\s.,!?'"-]+$/.test(text.trim());
-
-    const fallbackVoice = isEnglish
-      ? (isFemale ? "en-US-JennyNeural - English (United States)" : "en-US-AndrewNeural - English (United States)")
-      : (isFemale ? "ar-EG-SalmaNeural - Arabic (Egypt)" : "ar-SA-HamedNeural - Arabic (Saudi Arabia)");
-
-    const initRes = await fetch(baseUrl + "/gradio_api/call/tts_interface", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders },
-      body: JSON.stringify({ data: [text, fallbackVoice, 0, 0] }),
-    });
-
-    if (initRes.ok) {
-      const { event_id } = await initRes.json();
-      const resultRes = await fetch(baseUrl + `/gradio_api/call/tts_interface/${event_id}`, { headers: authHeaders });
-      const streamText = await resultRes.text();
-      for (const line of streamText.split("\n")) {
-        if (line.startsWith("data: ")) {
-          try {
-            const parsed = JSON.parse(line.slice(6));
-            if (Array.isArray(parsed) && parsed[0]) {
-              let audioUrl = typeof parsed[0] === "string" ? parsed[0] : parsed[0].url;
-              if (audioUrl.startsWith("/")) audioUrl = baseUrl + audioUrl;
-              const audioRes = await fetch(audioUrl, { headers: authHeaders });
-              if (audioRes.ok) return await audioRes.arrayBuffer();
-            }
-          } catch (_) {}
-        }
-      }
-    }
-  } catch (_) {}
-
-  throw new Error(lastError);
+    return await generateViaHuggingFace(text, fallbackId, hfToken);
+  } catch (_) {
+    throw new Error(lastError);
+  }
 }
 
 export function pcmToWav(pcmBytes, sampleRate = 24000) {
