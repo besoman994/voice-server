@@ -25,22 +25,43 @@ export default {
       );
     }
 
-    // دالة الاتصال المباشر بمساحة Edge-TTS الرسمية المستقرة على Hugging Face Spaces
-    const callEdgeTtsSpace = async (text, shortVoice = "ar-SA-HamedNeural") => {
+    // دالة ذكية تقرأ قائمة الأصوات الحقيقية من مساحة innoai/Edge-TTS-Text-to-Speech ثم تولّد الصوت
+    const callVerifiedEdgeTts = async (text, preferEnglish = false) => {
       const protocol = "https://";
-      // مساحة Edge-TTS الرسمية الأكثر استقراراً
-      const spaceHost = "edgetts-" + "edge-tts-demo." + "hf.space";
-      const baseUrl = protocol + spaceHost;
+      const baseUrl = protocol + "innoai-" + "edge-tts-text-to-speech." + "hf.space";
+      const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
 
-      // الخطوة 1: إرسال الطلب
-      const initRes = await fetch(baseUrl + "/gradio_api/call/predict", {
+      // قراءة إعدادات المساحة للحصول على اسم الصوت المطابق 100% للقائمة
+      let selectedVoice = preferEnglish
+        ? "en-US-AndrewNeural - English (United States)"
+        : "ar-SA-HamedNeural - Arabic (Saudi Arabia)";
+
+      try {
+        const cfgRes = await fetch(baseUrl + "/config", { headers: authHeaders });
+        if (cfgRes.ok) {
+          const cfg = await cfgRes.json();
+          const comp = (cfg.components || []).find(
+            (c) => c.props && Array.isArray(c.props.choices) && c.props.choices.some((ch) => String(ch).includes("Neural"))
+          );
+          if (comp) {
+            const choices = comp.props.choices.map((c) => (Array.isArray(c) ? c[0] : c));
+            const match = choices.find((c) =>
+              preferEnglish ? String(c).includes("en-US-Andrew") || String(c).includes("en-US-Jenny") : String(c).includes("ar-SA-Hamed") || String(c).includes("ar-")
+            );
+            if (match) selectedVoice = match;
+          }
+        }
+      } catch (_) {}
+
+      // إرسال الطلب بالمعاملات الصحيحة
+      const initRes = await fetch(baseUrl + "/gradio_api/call/tts_interface", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(hfToken ? { "Authorization": `Bearer ${hfToken}` } : {}),
+          ...authHeaders,
         },
         body: JSON.stringify({
-          data: [text, shortVoice, 0, 0]
+          data: [text, selectedVoice, 0, 0]
         }),
       });
 
@@ -51,15 +72,9 @@ export default {
 
       const initData = await initRes.json();
       const eventId = initData.event_id;
-      if (!eventId) {
-        throw new Error("لم يتم استلام معرف العملية");
-      }
 
-      // الخطوة 2: استلام رابط الصوت
-      const resultRes = await fetch(baseUrl + `/gradio_api/call/predict/${eventId}`, {
-        headers: {
-          ...(hfToken ? { "Authorization": `Bearer ${hfToken}` } : {}),
-        },
+      const resultRes = await fetch(baseUrl + `/gradio_api/call/tts_interface/${eventId}`, {
+        headers: authHeaders,
       });
 
       const streamText = await resultRes.text();
@@ -70,24 +85,28 @@ export default {
         if (line.startsWith("data: ")) {
           try {
             const parsed = JSON.parse(line.slice(6));
-            if (Array.isArray(parsed) && parsed[0] && parsed[0].url) {
-              audioUrl = parsed[0].url;
+            if (Array.isArray(parsed) && parsed[0]) {
+              audioUrl = typeof parsed[0] === "string" ? parsed[0] : parsed[0].url;
             }
           } catch (_) {}
         }
       }
 
       if (!audioUrl) {
-        throw new Error("رد المساحة: " + streamText.slice(0, 200));
+        throw new Error(`الصوت المختار: ${selectedVoice} | رد المساحة: ${streamText.slice(0, 250)}`);
       }
 
-      return await fetch(audioUrl);
+      if (audioUrl.startsWith("/")) {
+        audioUrl = baseUrl + audioUrl;
+      }
+
+      return await fetch(audioUrl, { headers: authHeaders });
     };
 
     // 2. مسار الاختبار المباشر من المتصفح
     if (url.pathname === "/test") {
       try {
-        const audioRes = await callEdgeTtsSpace("مرحباً بك، هذا هو الصوت البشري الاحترافي الجديد!", "ar-SA-HamedNeural");
+        const audioRes = await callVerifiedEdgeTts("مرحباً بك، هذا هو الصوت البشري الاحترافي الجديد لتطبيقك!", false);
         if (audioRes.ok) {
           return new Response(
             JSON.stringify({ success: true, message: "الصوت البشري الاحترافي يعمل بنجاح 100%!" }),
@@ -132,9 +151,8 @@ export default {
         const body = await request.json();
         const textToSpeak = body.text || (body.payload && body.payload.inputs) || "مرحباً بك";
         const isEnglish = /^[A-Za-z0-9\s.,!?'"-]+$/.test(textToSpeak.trim());
-        const voiceChoice = isEnglish ? "en-US-AndrewNeural" : "ar-SA-HamedNeural";
 
-        const audioRes = await callEdgeTtsSpace(textToSpeak, voiceChoice);
+        const audioRes = await callVerifiedEdgeTts(textToSpeak, isEnglish);
         const resultBuffer = await audioRes.arrayBuffer();
 
         return new Response(resultBuffer, {
