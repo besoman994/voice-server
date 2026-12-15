@@ -29,7 +29,14 @@ export async function handleVoiceTransform({
   refMimeType = null,
   env,
 }) {
-  const keys = [env?.GEMINI_API_KEY, env?.GEMINI_API_KEY_2, env?.GEMINI_API_KEY_3].filter(Boolean);
+  const keys = [
+    env?.GEMINI_API_KEY,
+    env?.GEMINI_API_KEY_2,
+    env?.GEMINI_API_KEY_3,
+    env?.GEMINI_API_KEY_4,
+    env?.GEMINI_API_KEY_5,
+  ].filter(Boolean);
+
   if (keys.length === 0) {
     throw new Error("لا يوجد أي مفتاح GEMINI_API_KEY في إعدادات Cloudflare");
   }
@@ -106,7 +113,6 @@ export async function handleVoiceTransform({
   }
 
   const cleanText = parsed.spoken_text || "مرحباً بك";
-  // إذا اختار المستخدم أسلوباً محدداً من القائمة نطبقه هو، وإلا نلتزم بنبرته الحقيقية المكتشفة
   const finalStyle = styleInstruction ? styleInstruction : parsed.detected_tone;
 
   return await handleTextToSpeech(cleanText, targetVoice, finalStyle, env);
