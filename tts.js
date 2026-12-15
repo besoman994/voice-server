@@ -1,50 +1,103 @@
-export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt = "", geminiKey) {
-  if (!geminiKey) {
-    throw new Error("مفتاح GEMINI_API_KEY غير موجود في إعدادات Cloudflare");
-  }
+export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt = "", envOrKey) {
+  const keys = typeof envOrKey === "string"
+    ? [envOrKey]
+    : [
+        envOrKey?.GEMINI_API_KEY,
+        envOrKey?.GEMINI_API_KEY_2,
+        envOrKey?.GEMINI_API_KEY_3,
+        envOrKey?.GEMINI_API_KEY_4,
+        envOrKey?.GEMINI_API_KEY_5,
+      ].filter(Boolean);
 
-  const protocol = "https://";
-  const host = "generativelanguage." + "googleapis.com";
-  const endpoint = protocol + host + "/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=" + geminiKey;
+  const hfToken = typeof envOrKey === "object" ? envOrKey?.HF_TOKEN : null;
 
   const promptText = stylePrompt
     ? `أدِّ النص التالي بأسلوب (${stylePrompt}) وبمشاعر طبيعية حقيقية:\n${text}`
     : `اقرأ النص التالي بصوت بشري طبيعي معبر ودافئ:\n${text}`;
 
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: promptText }] }],
-      generationConfig: {
-        responseModalities: ["AUDIO"],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: voiceName },
+  let lastError = "لم يتم تكوين مفتاح Gemini";
+
+  for (const apiKey of keys) {
+    try {
+      const protocol = "https://";
+      const host = "generativelanguage." + "googleapis.com";
+      const endpoint = protocol + host + "/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=" + apiKey;
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: promptText }] }],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: voiceName },
+              },
+            },
           },
-        },
-      },
-    }),
-  });
+        }),
+      });
 
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`خطأ من Gemini (${res.status}): ${errText}`);
+      if (res.ok) {
+        const data = await res.json();
+        const base64Audio = data?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        if (base64Audio) {
+          const binaryStr = atob(base64Audio);
+          const pcmBytes = new Uint8Array(binaryStr.length);
+          for (let i = 0; i < binaryStr.length; i++) {
+            pcmBytes[i] = binaryStr.charCodeAt(i);
+          }
+          return pcmToWav(pcmBytes.buffer, 24000);
+        }
+      } else {
+        const errText = await res.text();
+        lastError = `Gemini (${res.status}): ${errText}`;
+        if (res.status !== 429) break;
+      }
+    } catch (e) {
+      lastError = e.message;
+    }
   }
 
-  const data = await res.json();
-  const base64Audio = data?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-  if (!base64Audio) {
-    throw new Error("لم يُرجع Gemini بيانات صوتية");
-  }
+  try {
+    const protocol = "https://";
+    const baseUrl = protocol + "innoai-" + "edge-tts-text-to-speech." + "hf.space";
+    const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
+    const isFemale = voiceName === "Aoede" || voiceName === "Kore";
+    const isEnglish = /^[A-Za-z0-9\s.,!?'"-]+$/.test(text.trim());
 
-  const binaryStr = atob(base64Audio);
-  const pcmBytes = new Uint8Array(binaryStr.length);
-  for (let i = 0; i < binaryStr.length; i++) {
-    pcmBytes[i] = binaryStr.charCodeAt(i);
-  }
+    const fallbackVoice = isEnglish
+      ? (isFemale ? "en-US-JennyNeural - English (United States)" : "en-US-AndrewNeural - English (United States)")
+      : (isFemale ? "ar-EG-SalmaNeural - Arabic (Egypt)" : "ar-SA-HamedNeural - Arabic (Saudi Arabia)");
 
-  return pcmToWav(pcmBytes.buffer, 24000);
+    const initRes = await fetch(baseUrl + "/gradio_api/call/tts_interface", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders },
+      body: JSON.stringify({ data: [text, fallbackVoice, 0, 0] }),
+    });
+
+    if (initRes.ok) {
+      const { event_id } = await initRes.json();
+      const resultRes = await fetch(baseUrl + `/gradio_api/call/tts_interface/${event_id}`, { headers: authHeaders });
+      const streamText = await resultRes.text();
+      for (const line of streamText.split("\n")) {
+        if (line.startsWith("data: ")) {
+          try {
+            const parsed = JSON.parse(line.slice(6));
+            if (Array.isArray(parsed) && parsed[0]) {
+              let audioUrl = typeof parsed[0] === "string" ? parsed[0] : parsed[0].url;
+              if (audioUrl.startsWith("/")) audioUrl = baseUrl + audioUrl;
+              const audioRes = await fetch(audioUrl, { headers: authHeaders });
+              if (audioRes.ok) return await audioRes.arrayBuffer();
+            }
+          } catch (_) {}
+        }
+      }
+    }
+  } catch (_) {}
+
+  throw new Error(lastError);
 }
 
 export function pcmToWav(pcmBytes, sampleRate = 24000) {
