@@ -4,7 +4,6 @@ async function generateViaHuggingFace(text, neuralVoiceId, hfToken) {
   const shortId = (neuralVoiceId || "ar-SY-AmanyNeural").trim();
   const baseUrl = "https://" + "innoai-" + "edge-tts-text-to-speech." + "hf.space";
 
-  // اكتشاف اسم الدالة الحقيقي من إعدادات المساحة
   let endpoint = "/gradio_api/call/tts_interface";
   try {
     const cfgRes = await fetch(baseUrl + "/config", { headers: authHeaders });
@@ -19,7 +18,6 @@ async function generateViaHuggingFace(text, neuralVoiceId, hfToken) {
     }
   } catch (_) {}
 
-  // تجربة الصيغتين المعتمدتين لاسم الصوت في Edge-TTS
   const fullNames = {
     "ar-SA-HamedNeural": "ar-SA-HamedNeural - Arabic (Saudi Arabia)",
     "ar-SA-ZariyahNeural": "ar-SA-ZariyahNeural - Arabic (Saudi Arabia)",
@@ -113,7 +111,7 @@ async function generateViaGemini(text, geminiVoice, stylePrompt, keys) {
 
       if (res.ok) {
         const data = await res.json();
-        const base64Audio = data?.candidates?.?.content?.parts?.?.inlineData?.data;
+        const base64Audio = data?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
         if (base64Audio) {
           const binaryStr = atob(base64Audio);
           const pcmBytes = new Uint8Array(binaryStr.length);
@@ -153,7 +151,6 @@ export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt
     try {
       return await generateViaHuggingFace(text, cleanVoiceId, hfToken);
     } catch (_) {
-      // في حال رفضت مساحة Hugging Face المجانية الطلب، نبدّل تلقائياً لأقرب صوت بشري في Gemini
       const isFemale = cleanVoiceId.includes("Amany") || cleanVoiceId.includes("Salma") || cleanVoiceId.includes("Zariyah") || cleanVoiceId.includes("Emma");
       const backupGeminiVoice = isFemale ? "Aoede" : "Charon";
       return await generateViaGemini(text, backupGeminiVoice, stylePrompt, keys);
