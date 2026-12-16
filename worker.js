@@ -42,6 +42,47 @@ export default {
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
+    if (url.pathname === "/api/voices" && request.method === "GET") {
+      const customKeysHeader = request.headers.get("X-ElevenLabs-Keys") || "";
+      const customKeys = customKeysHeader.split(",").map((k) => k.trim()).filter(Boolean);
+      const allKeys = [...new Set([...customKeys, ...serverElevenKeys])];
+
+      if (allKeys.length === 0) {
+        return new Response(
+          JSON.stringify({ error: "لا يوجد مفتاح ElevenLabs API", voices: [] }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      for (const apiKey of allKeys) {
+        try {
+          const protocol = "https://";
+          const host = "api.elevenlabs.io";
+          const res = await fetch(`${protocol}${host}/v1/voices`, {
+            headers: { "xi-api-key": apiKey },
+          });
+          if (res.ok) {
+            const data = await res.json();
+            const formatted = (data.voices || []).map((v) => ({
+              id: `el:${v.voice_id}`,
+              name: v.name,
+              gender: v.labels?.gender || "",
+              accent: v.labels?.accent || "",
+              description: v.labels?.description || v.category || "",
+              previewUrl: v.preview_url || "",
+            }));
+            return new Response(JSON.stringify({ voices: formatted }), {
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
+        } catch (_) {}
+      }
+
+      return new Response(
+        JSON.stringify({ error: "فشل جلب الأصوات من ElevenLabs، تحقق من صلاحية المفتاح", voices: [] }),
+        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
     if (url.pathname === "/api/voice" && request.method === "POST") {
       try {
