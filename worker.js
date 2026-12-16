@@ -215,6 +215,7 @@ export default {
         if (contentType.includes("multipart/form-data")) {
           const formData = await request.formData();
           const audioFile = formData.get("audio");
+          const cloneText = formData.get("text") || "";
           const refAudioFile = formData.get("referenceAudio");
           const targetVoice = formData.get("voice") || "Charon";
           const styleInstruction = formData.get("style") || "";
