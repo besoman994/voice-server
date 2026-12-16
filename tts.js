@@ -1,4 +1,5 @@
-// تحويل النص إلى صوت بمشاعر بشرية واقعية: ElevenLabs + Gemini 3.8 TTS + Hugging Face Neural
+// تحويل النص إلى صوت بتعبيرات بشرية حقيقية (ضحكات، همسات، تنهدات):
+// Bark + CosyVoice/F5 + ElevenLabs + Gemini 3.8 + Hugging Face
 export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey) {
   const cleanText = (text || "").trim();
   if (!cleanText) {
@@ -6,8 +7,20 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
   }
 
   const promptEmotion = (stylePrompt || "").trim();
+  const hfToken = envOrKey?.HF_TOKEN || null;
 
-  // 1. إذا كان الصوت المختار من ElevenLabs (يبدأ بـ el:)
+  // 1. إذا كان الصوت المختار من عائلة Bark التعبيرية (يبدأ بـ bark:)
+  if (voiceName && voiceName.startsWith("bark:")) {
+    const barkVoiceId = voiceName.slice(5).trim() || "v2/ar_speaker_1";
+    return await generateViaBarkTTS(cleanText, barkVoiceId, hfToken);
+  }
+
+  // 2. إذا كان الصوت المختار من عائلة CosyVoice / F5-TTS العاطفية (يبدأ بـ cosy: أو f5:)
+  if (voiceName && (voiceName.startsWith("cosy:") || voiceName.startsWith("f5:"))) {
+    return await generateViaCosyOrF5(cleanText, voiceName, promptEmotion, hfToken);
+  }
+
+  // 3. إذا كان الصوت المختار من ElevenLabs (يبدأ بـ el:)
   if (voiceName && voiceName.startsWith("el:")) {
     const rawVoiceId = voiceName.slice(3).trim();
     const elevenKeys = envOrKey?.ALL_ELEVEN_KEYS || [
@@ -21,7 +34,9 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
       throw new Error("لم يتم توفير مفتاح ElevenLabs API.");
     }
 
-    const emotionSettings = getElevenLabsEmotionSettings(promptEmotion);
+    // تنظيف النص وتكييف رموز المشاعر مع ElevenLabs
+    const adaptedText = adaptReactionsForElevenLabs(cleanText);
+    const emotionSettings = getElevenLabsEmotionSettings(promptEmotion, cleanText);
 
     let lastElevenErr = "فشل التوليد عبر ElevenLabs";
     for (const apiKey of elevenKeys) {
@@ -36,7 +51,7 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
               "Accept": "audio/mpeg",
             },
             body: JSON.stringify({
-              text: cleanText,
+              text: adaptedText,
               model_id: "eleven_multilingual_v2",
               voice_settings: emotionSettings,
             }),
@@ -65,12 +80,12 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     throw new Error(lastElevenErr);
   }
 
-  // 2. إذا كان الصوت المختار من Hugging Face / Microsoft Neural (يبدأ بـ hf:)
+  // 4. إذا كان الصوت المختار من Hugging Face Neural (يبدأ بـ hf:)
   if (voiceName && voiceName.startsWith("hf:")) {
-    return await generateViaHuggingFaceTTS(cleanText, voiceName.slice(3).trim(), envOrKey?.HF_TOKEN);
+    return await generateViaHuggingFaceTTS(cleanText, voiceName.slice(3).trim(), hfToken);
   }
 
-  // 3. الأصوات الافتراضية: Gemini 3.8 Flash TTS بتوجيه إخراج عاطفي بشري واقعي
+  // 5. الأصوات الافتراضية: Gemini 3.8 Flash TTS مع تفسير المشاعر والتعبيرات البشرية
   const geminiKeys = typeof envOrKey === "string"
     ? [envOrKey]
     : (envOrKey?.ALL_GEMINI_KEYS || [
@@ -82,9 +97,7 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     throw new Error("لم يتم ضبط متغير GEMINI_API_KEYS في السيرفر.");
   }
 
-  const promptText = promptEmotion
-    ? `[تعليمات الإخراج الصوتي: تقمص مشاعر (${promptEmotion}) بأسلوب بشري حي وواقعي جداً، مع تنفس طبيعي وتلوين نغمي وانفعال صوتي صادق يحاكي الإنسان تماماً بعيداً عن القراءة الروبوتية].\n\nالنص المراد إلقاؤه:\n${cleanText}`
-    : cleanText;
+  const geminiPromptText = buildGeminiExpressivePrompt(cleanText, promptEmotion);
 
   let lastGeminiError = "فشل التوليد عبر Gemini";
   for (const apiKey of geminiKeys) {
@@ -95,7 +108,7 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: promptText }] }],
+          contents: [{ parts: [{ text: geminiPromptText }] }],
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: {
@@ -148,48 +161,139 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
   throw new Error(lastGeminiError);
 }
 
-function getElevenLabsEmotionSettings(emotion) {
-  const e = (emotion || "").toLowerCase();
-  if (e.includes("همس") || e.includes("رقيق")) {
-    return { stability: 0.35, similarity_boost: 0.75, style: 0.65, use_speaker_boost: false };
-  }
-  if (e.includes("حزن") || e.includes("أسى") || e.includes("شجن")) {
-    return { stability: 0.30, similarity_boost: 0.80, style: 0.55, use_speaker_boost: true };
-  }
-  if (e.includes("حماس") || e.includes("فرح") || e.includes("بهجة") || e.includes("طاقة")) {
-    return { stability: 0.35, similarity_boost: 0.85, style: 0.60, use_speaker_boost: true };
-  }
-  if (e.includes("غضب") || e.includes("انفعال") || e.includes("حاد")) {
-    return { stability: 0.25, similarity_boost: 0.85, style: 0.75, use_speaker_boost: true };
-  }
-  if (e.includes("قلق") || e.includes("توتر") || e.includes("ترقب")) {
-    return { stability: 0.28, similarity_boost: 0.80, style: 0.50, use_speaker_boost: true };
-  }
-  if (e.includes("هدوء") || e.includes("استرخاء") || e.includes("مريح")) {
-    return { stability: 0.65, similarity_boost: 0.75, style: 0.20, use_speaker_boost: false };
-  }
-  if (e.includes("حازم") || e.includes("ثقة") || e.includes("قياد")) {
-    return { stability: 0.55, similarity_boost: 0.90, style: 0.30, use_speaker_boost: true };
-  }
-  if (e.includes("سخرية") || e.includes("مزاح") || e.includes("تهكم")) {
-    return { stability: 0.32, similarity_boost: 0.80, style: 0.60, use_speaker_boost: true };
-  }
-  if (e.includes("غموض") || e.includes("تشويق") || e.includes("قصص")) {
-    return { stability: 0.40, similarity_boost: 0.85, style: 0.45, use_speaker_boost: true };
-  }
-  if (e.includes("دافئ") || e.includes("حنان") || e.includes("تعاطف")) {
-    return { stability: 0.45, similarity_boost: 0.80, style: 0.40, use_speaker_boost: true };
-  }
-  return { stability: 0.50, similarity_boost: 0.80, style: 0.25, use_speaker_boost: true };
+// 1. توليد الأصوات التعبيرية عبر Bark AI (يدعم الضحك والهمس والتنهيد مباشرة)
+async function generateViaBarkTTS(text, barkSpeaker, hfToken) {
+  const authHeaders = hfToken ? { Authorization: `Bearer ${hfToken}` } : {};
+  const barkSpace = "https://suno-bark.hf.space";
+
+  try {
+    const res = await fetch(`${barkSpace}/api/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders },
+      body: JSON.stringify({
+        text: text,
+        history_prompt: barkSpeaker || "v2/ar_speaker_1",
+      }),
+    });
+
+    if (res.ok) {
+      const audioBuf = await res.arrayBuffer();
+      if (audioBuf.byteLength > 200) return audioBuf;
+    }
+  } catch (_) {}
+
+  // بديل مرآة سريع لـ Bark عبر Gradio
+  const mirrorSpace = "https://hf-mirror.com/api/spaces/suno/bark/predict";
+  try {
+    const mRes = await fetch(mirrorSpace, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders },
+      body: JSON.stringify({ data: [text, barkSpeaker || "v2/ar_speaker_1"] }),
+    });
+    if (mRes.ok) {
+      const data = await mRes.json().catch(() => null);
+      const audioUrl = data?.data?.[0]?.name || data?.data?.[0];
+      if (typeof audioUrl === "string" && audioUrl.startsWith("http")) {
+        const aRes = await fetch(audioUrl);
+        if (aRes.ok) return await aRes.arrayBuffer();
+      }
+    }
+  } catch (_) {}
+
+  throw new Error("سيرفر Bark التعبيري مشغول حالياً، يرجى المحاولة بعد لحظات.");
 }
 
-// البديل المطور والشغال 100% لأصوات Microsoft / Hugging Face Neural
+// 2. توليد الأصوات عبر CosyVoice 2 / F5-TTS
+async function generateViaCosyOrF5(text, voiceName, stylePrompt, hfToken) {
+  const authHeaders = hfToken ? { Authorization: `Bearer ${hfToken}` } : {};
+  const spaceUrl = "https://funasr-cosyvoice2.hf.space";
+
+  try {
+    const res = await fetch(`${spaceUrl}/api/tts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders },
+      body: JSON.stringify({
+        text,
+        voice: voiceName.replace(/^(cosy|f5):/, ""),
+        style: stylePrompt || "natural",
+      }),
+    });
+    if (res.ok) {
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength > 200) return buf;
+    }
+  } catch (_) {}
+
+  throw new Error("سيرفر CosyVoice/F5 مشغول حالياً، يرجى تجربة صوت آخر أو المحاولة لاحقاً.");
+}
+
+// تكييف نصوص المشاعر التعبيرية مع Gemini
+function buildGeminiExpressivePrompt(text, emotion) {
+  let prompt = text
+    .replace(/\[laughs?\]/gi, " (يضحك بخفة وعفوية) ")
+    .replace(/\[whispers?\]/gi, " (بصوت هامس وخافت جداً) ")
+    .replace(/\[sighs?\]/gi, " (يتنهد بارتياح أو حزن) ")
+    .replace(/\[gasp\]/gi, " (يأخذ شهقة مفاجئة من الدهشة) ")
+    .replace(/\[hesitation\]/gi, " أم.. يعني.. ")
+    .replace(/\[cries?\]/gi, " (بنبرة باكية متهدجة) ")
+    .replace(/\[breath\]/gi, " ... ");
+
+  const directorNotes = emotion
+    ? `تقمص ببراعة مشاعر (${emotion}) بأداء بشري فائق الواقعية مع التجاوب التام مع أي ضحكات أو همسات أو علامات ترقيم تعبيرية داخل النص.`
+    : `ألقِ النص بأداء بشري حيوي واقعي مع التجاوب الطبيعي التام مع أي تعبيرات صوتية أو انفعالات موضوعة بين قوسين.`;
+
+  return `[تعليمات الإخراج الصوتي: ${directorNotes}]\n\nالنص المُراد إلقاؤه:\n${prompt}`;
+}
+
+// تكييف نصوص المشاعر مع ElevenLabs
+function adaptReactionsForElevenLabs(text) {
+  return text
+    .replace(/\[laughs?\]/gi, " ...ههه... ")
+    .replace(/\[whispers?\]/gi, " ... ")
+    .replace(/\[sighs?\]/gi, " ...آه... ")
+    .replace(/\[gasp\]/gi, " ! ")
+    .replace(/\[hesitation\]/gi, " أم.. ")
+    .replace(/\[cries?\]/gi, " ... ")
+    .replace(/\[breath\]/gi, " ... ");
+}
+
+function getElevenLabsEmotionSettings(emotion, text) {
+  const e = (emotion || "").toLowerCase();
+  const t = (text || "").toLowerCase();
+
+  const hasWhisper = t.includes("[whisper") || e.includes("همس");
+  const hasLaugh = t.includes("[laugh") || e.includes("فرح") || e.includes("حماس");
+  const hasCry = t.includes("[crie") || t.includes("[cry") || e.includes("حزن");
+
+  if (hasWhisper) {
+    return { stability: 0.32, similarity_boost: 0.75, style: 0.70, use_speaker_boost: false };
+  }
+  if (hasCry) {
+    return { stability: 0.28, similarity_boost: 0.80, style: 0.65, use_speaker_boost: true };
+  }
+  if (hasLaugh) {
+    return { stability: 0.32, similarity_boost: 0.85, style: 0.65, use_speaker_boost: true };
+  }
+
+  if (e.includes("غضب") || e.includes("انفعال")) {
+    return { stability: 0.25, similarity_boost: 0.85, style: 0.75, use_speaker_boost: true };
+  }
+  if (e.includes("هدوء") || e.includes("استرخاء")) {
+    return { stability: 0.65, similarity_boost: 0.75, style: 0.20, use_speaker_boost: false };
+  }
+  if (e.includes("حازم") || e.includes("ثقة")) {
+    return { stability: 0.55, similarity_boost: 0.90, style: 0.30, use_speaker_boost: true };
+  }
+
+  return { stability: 0.45, similarity_boost: 0.80, style: 0.35, use_speaker_boost: true };
+}
+
+// محرك Edge-TTS البديل
 async function generateViaHuggingFaceTTS(text, neuralVoiceId, hfToken) {
   const cleanId = (neuralVoiceId || "").trim();
   const normalizedVoice = cleanId.endsWith("Neural") ? cleanId : `${cleanId}Neural`;
   const authHeaders = hfToken ? { Authorization: `Bearer ${hfToken}` } : {};
 
-  // قائمة خوادم موثوقة تعمل بتقنية Edge-TTS كبدائل متتابعة
   const endpoints = [
     {
       url: "https://hf-mirror.com/api/spaces/matthoffner/tts/predict",
@@ -219,7 +323,6 @@ async function generateViaHuggingFaceTTS(text, neuralVoiceId, hfToken) {
     {
       url: "https://api.streamelements.com/kappa/v2/speech",
       fn: async (endpointUrl) => {
-        // بديل طوارئ عالمي فوري وسريع
         const seVoice = normalizedVoice.includes("ar-") ? "Tariq" : "Brian";
         const r = await fetch(`${endpointUrl}?voice=${seVoice}&text=${encodeURIComponent(text)}`);
         return r.ok ? await r.arrayBuffer() : null;
@@ -239,7 +342,7 @@ async function generateViaHuggingFaceTTS(text, neuralVoiceId, hfToken) {
     }
   }
 
-  throw new Error(`تعذر توليد صوت Hugging Face/Neural حالياً (${lastErr || "انتهت مهلة جميع الخوادم البديلة"}).`);
+  throw new Error(`تعذر توليد صوت Hugging Face/Neural حالياً (${lastErr || "انتهت مهلة الخوادم البديلة"}).`);
 }
 
 function base64ToArrayBuffer(base64Str) {
