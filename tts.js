@@ -1,9 +1,11 @@
-// تحويل النص إلى صوت: ElevenLabs + Gemini 3.8 TTS (مع تدوير GEMINI_API_KEYS) + Hugging Face Neural
+// تحويل النص إلى صوت بمشاعر بشرية واقعية: ElevenLabs + Gemini 3.8 TTS + Hugging Face
 export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey) {
   const cleanText = (text || "").trim();
   if (!cleanText) {
     throw new Error("النص المراد تحويله فارغ.");
   }
+
+  const promptEmotion = (stylePrompt || "").trim();
 
   // 1. إذا كان الصوت المختار من ElevenLabs (يبدأ بـ el:)
   if (voiceName && voiceName.startsWith("el:")) {
@@ -18,6 +20,9 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     if (elevenKeys.length === 0) {
       throw new Error("لم يتم توفير مفتاح ElevenLabs API.");
     }
+
+    // استخراج معايير المشاعر البشرية الحقيقية برمجياً لـ ElevenLabs
+    const emotionSettings = getElevenLabsEmotionSettings(promptEmotion);
 
     let lastElevenErr = "فشل التوليد عبر ElevenLabs";
     for (const apiKey of elevenKeys) {
@@ -34,12 +39,7 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
             body: JSON.stringify({
               text: cleanText,
               model_id: "eleven_multilingual_v2",
-              voice_settings: {
-                stability: 0.5,
-                similarity_boost: 0.8,
-                style: 0.25,
-                use_speaker_boost: true,
-              },
+              voice_settings: emotionSettings,
             }),
           }
         );
@@ -71,7 +71,7 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     return await generateViaHuggingFaceTTS(cleanText, voiceName.slice(3).trim(), envOrKey?.HF_TOKEN);
   }
 
-  // 3. الأصوات الافتراضية: Gemini 3.8 Flash TTS (تدوير تلقائي عبر GEMINI_API_KEYS)
+  // 3. الأصوات الافتراضية: Gemini 3.8 Flash TTS بتوجيه إخراج عاطفي بشري واقعي
   const geminiKeys = typeof envOrKey === "string"
     ? [envOrKey]
     : (envOrKey?.ALL_GEMINI_KEYS || [
@@ -83,8 +83,9 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     throw new Error("لم يتم ضبط متغير GEMINI_API_KEYS في السيرفر.");
   }
 
-  const promptText = stylePrompt && stylePrompt.trim()
-    ? `اقرأ النص التالي بنبرة (${stylePrompt.trim()}): ${cleanText}`
+  // صياغة توجيه إخراج درامي متخصص للمشاعر في Gemini
+  const promptText = promptEmotion
+    ? `[تعليمات الإخراج الصوتي: تقمص مشاعر (${promptEmotion}) بأسلوب بشري حي وواقعي جداً، مع تنفس طبيعي وتلوين نغمي وانفعال صوتي صادق يحاكي الإنسان تماماً بعيداً عن القراءة الروبوتية].\n\nالنص المراد إلقاؤه:\n${cleanText}`
     : cleanText;
 
   let lastGeminiError = "فشل التوليد عبر Gemini";
@@ -147,6 +148,55 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
   }
 
   throw new Error(lastGeminiError);
+}
+
+// دالة حساب معامِلات المشاعر الفيزيائية الحقيقية لمحرك ElevenLabs
+function getElevenLabsEmotionSettings(emotion) {
+  const e = (emotion || "").toLowerCase();
+
+  // 1. همس وعاطفة رقيقة
+  if (e.includes("همس") || e.includes("رقيق")) {
+    return { stability: 0.35, similarity_boost: 0.75, style: 0.65, use_speaker_boost: false };
+  }
+  // 2. حزن وأسى وشجن
+  if (e.includes("حزن") || e.includes("أسى") || e.includes("شجن")) {
+    return { stability: 0.30, similarity_boost: 0.80, style: 0.55, use_speaker_boost: true };
+  }
+  // 3. حماس وفرح وبهجة
+  if (e.includes("حماس") || e.includes("فرح") || e.includes("بهجة") || e.includes("طاقة")) {
+    return { stability: 0.35, similarity_boost: 0.85, style: 0.60, use_speaker_boost: true };
+  }
+  // 4. غضب وانفعال حاد
+  if (e.includes("غضب") || e.includes("انفعال") || e.includes("حاد")) {
+    return { stability: 0.25, similarity_boost: 0.85, style: 0.75, use_speaker_boost: true };
+  }
+  // 5. قلق وتوتر وترقب
+  if (e.includes("قلق") || e.includes("توتر") || e.includes("ترقب")) {
+    return { stability: 0.28, similarity_boost: 0.80, style: 0.50, use_speaker_boost: true };
+  }
+  // 6. هدوء واسترخاء
+  if (e.includes("هدوء") || e.includes("استرخاء") || e.includes("مريح")) {
+    return { stability: 0.65, similarity_boost: 0.75, style: 0.20, use_speaker_boost: false };
+  }
+  // 7. حزم وثقة وقيادة
+  if (e.includes("حازم") || e.includes("ثقة") || e.includes("قياد")) {
+    return { stability: 0.55, similarity_boost: 0.90, style: 0.30, use_speaker_boost: true };
+  }
+  // 8. سخرية ومزاح وتهكم
+  if (e.includes("سخرية") || e.includes("مزاح") || e.includes("تهكم")) {
+    return { stability: 0.32, similarity_boost: 0.80, style: 0.60, use_speaker_boost: true };
+  }
+  // 9. غموض وتشويق سردي
+  if (e.includes("غموض") || e.includes("تشويق") || e.includes("قصص")) {
+    return { stability: 0.40, similarity_boost: 0.85, style: 0.45, use_speaker_boost: true };
+  }
+  // 10. حنان وتعاطف دافئ
+  if (e.includes("دافئ") || e.includes("حنان") || e.includes("تعاطف")) {
+    return { stability: 0.45, similarity_boost: 0.80, style: 0.40, use_speaker_boost: true };
+  }
+
+  // الوضع الافتراضي البشري المتزن
+  return { stability: 0.50, similarity_boost: 0.80, style: 0.25, use_speaker_boost: true };
 }
 
 async function generateViaHuggingFaceTTS(text, neuralVoiceId, hfToken) {
