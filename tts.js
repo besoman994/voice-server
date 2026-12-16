@@ -1,7 +1,7 @@
-// توليد الصوت عبر محرك ElevenLabs مع التدوير التلقائي للمفاتيح
+// توليد الصوت عبر محرك ElevenLabs الرسمي مع التدوير التلقائي للمفاتيح
 async function generateViaElevenLabs(text, voiceId, stylePrompt, elevenKeys) {
   if (!elevenKeys || elevenKeys.length === 0) {
-    throw new Error("NO_ELEVENLABS_KEYS");
+    throw new Error("لم يتم العثور على مفتاح ElevenLabs API؛ أضف مفتاحك في Cloudflare أو في إعدادات التطبيق.");
   }
 
   let stability = 0.45;
@@ -53,7 +53,7 @@ async function generateViaElevenLabs(text, voiceId, stylePrompt, elevenKeys) {
         return await res.arrayBuffer();
       } else {
         const errText = await res.text();
-        lastError = `ElevenLabs (${res.status}): ${errText.slice(0, 120)}`;
+        lastError = `ElevenLabs (${res.status}): ${errText.slice(0, 140)}`;
         if (res.status === 401 || res.status === 402 || res.status === 429 || res.status === 400) {
           continue;
         }
@@ -248,7 +248,7 @@ async function generateViaGemini(text, geminiVoice, stylePrompt, keys) {
   return pcmToWav(combinedPcm.buffer, 24000);
 }
 
-export async function handleTextToSpeech(text, voiceName = "el:21m00Tcm4TlvDq8ikWAM", stylePrompt = "", envOrKey) {
+export async function handleTextToSpeech(text, voiceName = "el:pNInz6obpgDQGcFmaJgB", stylePrompt = "", envOrKey) {
   const hfToken = typeof envOrKey === "object" ? envOrKey?.HF_TOKEN : null;
   const elevenKeys = typeof envOrKey === "object" ? (envOrKey?.ALL_ELEVEN_KEYS || []) : [];
   const keys = typeof envOrKey === "string"
@@ -261,42 +261,29 @@ export async function handleTextToSpeech(text, voiceName = "el:21m00Tcm4TlvDq8ik
         envOrKey?.GEMINI_API_KEY_5,
       ].filter(Boolean);
 
+  // 1. أصوات ElevenLabs الرسمية (تعمل مباشرة عبر ElevenLabs API وتُظهر أي خطأ في المفتاح بوضوح)
   if (voiceName && voiceName.startsWith("el:")) {
     const elevenVoiceId = voiceName.replace("el:", "").trim();
-    try {
-      return await generateViaElevenLabs(text, elevenVoiceId, stylePrompt, elevenKeys);
-    } catch (elErr) {
-      if (keys.length > 0) {
-        const femaleIds = ["21m00Tcm4TlvDq8ikWAM", "EXAVITQu4vr4xnSDxMaL", "MF3mGyEYCl7XYWbV9V6O", "AZnzlk1XvdvUeBnXmlld", "ThT5KcBeYPX3keUQqHPh"];
-        const fallbackGemini = femaleIds.includes(elevenVoiceId) ? "Kore" : "Charon";
-        return await generateViaGemini(text, fallbackGemini, stylePrompt, keys);
-      }
-      throw elErr;
+    if (elevenKeys.length === 0) {
+      throw new Error("لم يتم العثور على مفتاح ElevenLabs API؛ أضف مفتاحك في Cloudflare أو في إعدادات التطبيق.");
     }
+    return await generateViaElevenLabs(text, elevenVoiceId, stylePrompt, elevenKeys);
   }
 
+  // 2. أصوات Hugging Face / Microsoft Neural الحقيقية (مع احتياطي ذكي مطابق للجنس)
   if (voiceName && voiceName.startsWith("hf:")) {
-    const cleanVoiceId = voiceName.replace("hf:", "");
-    const isFemale = cleanVoiceId.includes("Amany") || cleanVoiceId.includes("Salma") || cleanVoiceId.includes("Zariyah") || cleanVoiceId.includes("Emma");
-    const fastGeminiVoice = isFemale ? "Kore" : "Charon";
-    return await generateViaGemini(text, fastGeminiVoice, stylePrompt, keys);
-  }
-
-  try {
-    return await generateViaGemini(text, voiceName, stylePrompt, keys);
-  } catch (geminiErr) {
-    const isFemale = voiceName === "Aoede" || voiceName === "Kore";
-    const isEnglish = /^[A-Za-z0-9\s.,!?'"-]+$/.test(text.trim());
-    const fallbackId = isEnglish
-      ? (isFemale ? "en-US-EmmaNeural" : "en-US-AndrewNeural")
-      : (isFemale ? "ar-SY-AmanyNeural" : "ar-SY-LaithNeural");
-
+    const cleanVoiceId = voiceName.replace("hf:", "").trim();
     try {
-      return await generateViaHuggingFace(text, fallbackId, hfToken);
+      return await generateViaHuggingFace(text, cleanVoiceId, hfToken);
     } catch (_) {
-      throw geminiErr;
+      const femaleNeural = ["ar-SY-AmanyNeural", "ar-SA-ZariyahNeural", "ar-EG-SalmaNeural", "en-US-EmmaNeural"];
+      const fallbackGemini = femaleNeural.includes(cleanVoiceId) ? "Kore" : "Charon";
+      return await generateViaGemini(text, fallbackGemini, stylePrompt, keys);
     }
   }
+
+  // 3. أصوات Gemini AI الرسمية
+  return await generateViaGemini(text, voiceName, stylePrompt, keys);
 }
 
 export function pcmToWav(pcmBytes, sampleRate = 24000) {
