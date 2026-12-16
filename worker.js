@@ -28,14 +28,10 @@ export default {
       env.ELEVENLABS_API_KEY_3,
     ].map((k) => k && k.trim()).filter(Boolean);
 
-    // تفعيل قراءة مفاتيح Hugging Face المتعددة المفصولة بفواصل
     const serverHfKeys = [
       ...(env.HF_TOKENS ? env.HF_TOKENS.split(",") : []),
-      ...(env.HUGGINGFACE_API_KEYS ? env.HUGGINGFACE_API_KEYS.split(",") : []),
       env.HF_TOKEN,
-      env.HUGGINGFACE_API_KEY,
     ].map((k) => k && k.trim()).filter(Boolean);
-    const uniqueHfKeys = [...new Set(serverHfKeys)];
 
     const customKeysHeader = request.headers.get("X-ElevenLabs-Keys") || "";
     const customElevenKeys = customKeysHeader
@@ -50,8 +46,8 @@ export default {
           message: "سيرفر الصوت الاحترافي والتعبيري (ElevenLabs + Gemini + Bark + CosyVoice) يعمل بنجاح!",
           activeElevenLabsKeys: serverElevenKeys.length,
           activeGeminiKeys: serverGeminiKeys.length,
-          activeHuggingFaceKeys: uniqueHfKeys.length,
-          fallbackReady: uniqueHfKeys.length > 0,
+          activeHuggingFaceKeys: serverHfKeys.length,
+          fallbackReady: serverHfKeys.length > 0,
         }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
@@ -121,7 +117,7 @@ export default {
       let hfVoices = [];
       try {
         const hfUrl = "https://innoai-edge-tts-text-to-speech.hf.space/config";
-        const hfHeaders = uniqueHfKeys[0] ? { Authorization: `Bearer ${uniqueHfKeys[0]}` } : {};
+        const hfHeaders = serverHfKeys[0] ? { Authorization: `Bearer ${serverHfKeys[0]}` } : {};
         const cfgRes = await fetch(hfUrl, { headers: hfHeaders });
         if (cfgRes.ok) {
           const cfg = await cfgRes.json();
@@ -302,31 +298,6 @@ export default {
       if (voice && !voice.startsWith("el:") && !voice.startsWith("hf:") && !voice.startsWith("bark:") && !voice.startsWith("cosy:") && !voice.startsWith("f5:")) {
         return Response.redirect(`${url.origin}/previews/${encodeURIComponent(voice)}.wav`, 302);
       }
-      if (voice && (voice.startsWith("hf:") || voice.startsWith("bark:") || voice.startsWith("cosy:") || voice.startsWith("f5:"))) {
-        try {
-          const sampleText = voice.startsWith("bark:")
-            ? "مرحباً! [laughs] هذا نموذج لصوتي التعبيري البشري."
-            : "مرحباً، هذا نموذج تجريبي لصوتي.";
-          const hfEnvForPreview = {
-            ...env,
-            HF_TOKEN: uniqueHfKeys[0] || env.HF_TOKEN,
-          };
-          const audioBuffer = await handleTextToSpeech(sampleText, voice, "", hfEnvForPreview);
-          return new Response(audioBuffer, {
-            status: 200,
-            headers: {
-              ...corsHeaders,
-              "Content-Type": "audio/mpeg",
-              "Cache-Control": "public, max-age=31536000, immutable",
-            },
-          });
-        } catch (err) {
-          return new Response(
-            JSON.stringify({ error: err.message }),
-            { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-      }
       return new Response(
         JSON.stringify({ error: "تم إيقاف التوليد المباشر للمعاينة لتوفير رصيد المفاتيح." }),
         { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -487,7 +458,7 @@ export default {
         });
       } catch (err) {
         return new Response(
-          JSON.stringify({ error: "تعذر معالجة الصوت", details: err.message }),
+          JSON.stringify({ error: "تعذر معالجة الصوت",details: err.message }),
           { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
@@ -506,7 +477,7 @@ function detectAudioMime(buffer, fallback = "audio/mpeg") {
   if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) {
     return "audio/ogg";
   }
-  if, (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) {
+  if (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) {
     return "audio/flac";
   }
   if (
