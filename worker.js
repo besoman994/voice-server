@@ -11,7 +11,7 @@ export default {
     };
 
     if (request.method === "OPTIONS") {
-      return new Response(null, { headers: corsHeaders });
+      return new Response(null, { status: 204, headers: corsHeaders });
     }
 
     const url = new URL(request.url);
@@ -28,6 +28,12 @@ export default {
       env.ELEVENLABS_API_KEY_3,
     ].map((k) => k && k.trim()).filter(Boolean);
 
+    const customKeysHeader = request.headers.get("X-ElevenLabs-Keys") || "";
+    const customElevenKeys = customKeysHeader
+      .split(",")
+      .map((k) => k.trim())
+      .filter(Boolean);
+
     if (url.pathname === "/" || url.pathname === "/status") {
       return new Response(
         JSON.stringify({
@@ -42,9 +48,7 @@ export default {
     }
 
     if (url.pathname === "/api/voices" && request.method === "GET") {
-      const customKeysHeader = request.headers.get("X-ElevenLabs-Keys") || "";
-      const customKeys = customKeysHeader.split(",").map((k) => k.trim()).filter(Boolean);
-      const allKeys = [...new Set([...customKeys, ...serverElevenKeys])];
+      const allKeys = [...new Set([...customElevenKeys, ...serverElevenKeys])];
 
       let elevenVoices = [];
       let elevenError = null;
@@ -52,9 +56,7 @@ export default {
       if (allKeys.length > 0) {
         for (const apiKey of allKeys) {
           try {
-            const protocol = "https://";
-            const host = "api.elevenlabs.io";
-            const res = await fetch(`${protocol}${host}/v1/voices`, {
+            const res = await fetch("https://api.elevenlabs.io/v1/voices", {
               headers: { "xi-api-key": apiKey },
             });
             if (res.ok) {
@@ -70,7 +72,17 @@ export default {
               elevenError = null;
               break;
             } else {
-              elevenError = `خطأ مفتاح ElevenLabs (${res.status})`;
+              const errText = await res.text().catch(() => "");
+              let errDetail = "";
+              try {
+                const parsed = JSON.parse(errText);
+                errDetail = parsed?.detail?.message || parsed?.detail || parsed?.message || "";
+              } catch (_) {
+                errDetail = errText;
+              }
+              elevenError = errDetail
+                ? `خطأ مفتاح ElevenLabs (${res.status}): ${errDetail}`
+                : `خطأ مفتاح ElevenLabs (${res.status})`;
             }
           } catch (e) {
             elevenError = e.message;
@@ -82,7 +94,7 @@ export default {
 
       let hfVoices = [];
       try {
-        const hfUrl = "https://" + "innoai-" + "edge-tts-text-to-speech." + "hf.space/config";
+        const hfUrl = "https://innoai-edge-tts-text-to-speech.hf.space/config";
         const hfHeaders = env.HF_TOKEN ? { "Authorization": `Bearer ${env.HF_TOKEN}` } : {};
         const cfgRes = await fetch(hfUrl, { headers: hfHeaders });
         if (cfgRes.ok) {
@@ -91,7 +103,11 @@ export default {
             (c) => Array.isArray(c.props?.choices) && c.props.choices.some((ch) => String(ch).includes("Neural"))
           );
           if (comp) {
-            const femaleNames = ["Amany", "Zariyah", "Salma", "Fatima", "Layla", "Noura", "Sana", "Rana", "Amina", "Heba", "Iman", "Reem", "Mouna", "Samira", "Emma", "Jenny", "Aria", "Ava"];
+            const femaleNames = [
+              "Amany", "Zariyah", "Salma", "Fatima", "Layla", "Noura",
+              "Sana", "Rana", "Amina", "Heba", "Iman", "Reem",
+              "Mouna", "Samira", "Emma", "Jenny", "Aria", "Ava",
+            ];
             hfVoices = comp.props.choices
               .map((choice) => {
                 const raw = Array.isArray(choice) ? choice[0] : String(choice);
@@ -169,22 +185,30 @@ export default {
 
     if (url.pathname === "/api/preview" && request.method === "GET") {
       const voice = url.searchParams.get("voice") || "Charon";
-      const cache = caches.default;
-      const cacheKey = new Request(url.toString(), request);
-      const cachedResponse = await cache.match(cacheKey);
-      if (cachedResponse) {
-        return cachedResponse;
-      }
+      let cache = null;
+      let cacheKey = null;
+
+      try {
+        cache = caches.default;
+        cacheKey = new Request(url.toString(), { method: "GET" });
+        const cachedResponse = await cache.match(cacheKey);
+        if (cachedResponse) {
+          return cachedResponse;
+        }
+      } catch (_) {}
 
       try {
         const previewEnv = {
           ...env,
-          ALL_ELEVEN_KEYS: serverElevenKeys,
-          ALL_GEMINI_KEYS: serverGeminiKeys,
+          ALL_ELEVEN_KEYS: [...new Set([...customElevenKeys, ...serverElevenKeys])],
+          ALL_GEMINI_KEYS: [...new Set(serverGeminiKeys)],
         };
         const sampleText = "مرحباً بك في سيلا فويس، هذا نموذج تجريبي لصوتي.";
         const audioBuffer = await handleTextToSpeech(sampleText, voice, "", previewEnv);
-        const outMime = voice.startsWith("el:") ? "audio/mpeg" : "audio/wav";
+        const outMime = detectAudioMime(
+          audioBuffer,
+          voice.startsWith("el:") || voice.startsWith("hf:") ? "audio/mpeg" : "audio/wav"
+        );
         const response = new Response(audioBuffer, {
           status: 200,
           headers: {
@@ -193,7 +217,11 @@ export default {
             "Cache-Control": "public, max-age=31536000, immutable",
           },
         });
-        await cache.put(cacheKey, response.clone());
+        if (cache && cacheKey) {
+          try {
+            await cache.put(cacheKey, response.clone());
+          } catch (_) {}
+        }
         return response;
       } catch (err) {
         return new Response(
@@ -202,7 +230,8 @@ export default {
         );
       }
     }
-        if (url.pathname === "/api/diacritize" && request.method === "POST") {
+
+    if (url.pathname === "/api/diacritize" && request.method === "POST") {
       try {
         const body = await request.json();
         const rawText = (body.text || "").trim();
@@ -232,9 +261,7 @@ export default {
         let lastErr = "تعذر تشكيل النص";
         for (const apiKey of serverGeminiKeys) {
           try {
-            const gProtocol = "https://";
-            const gHost = "https://googleapis.com";
-            const endpoint = `${gProtocol}${gHost}/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
 
             const res = await fetch(endpoint, {
               method: "POST",
@@ -246,7 +273,8 @@ export default {
             });
 
             if (!res.ok) {
-              lastErr = `خطأ Gemini (${res.status})`;
+              const errData = await res.json().catch(() => ({}));
+              lastErr = errData.error?.message || `خطأ Gemini (${res.status})`;
               continue;
             }
 
@@ -275,14 +303,11 @@ export default {
       }
     }
 
-
     if (url.pathname === "/api/voice" && request.method === "POST") {
       try {
-        const customKeysHeader = request.headers.get("X-ElevenLabs-Keys") || "";
-        const customKeys = customKeysHeader.split(",").map((k) => k.trim()).filter(Boolean);
         const mergedEnv = {
           ...env,
-          ALL_ELEVEN_KEYS: [...new Set([...customKeys, ...serverElevenKeys])],
+          ALL_ELEVEN_KEYS: [...new Set([...customElevenKeys, ...serverElevenKeys])],
           ALL_GEMINI_KEYS: [...new Set(serverGeminiKeys)],
         };
 
@@ -303,35 +328,40 @@ export default {
             );
           }
 
-          const audioBytes = audioFile && typeof audioFile.arrayBuffer === "function"
-            ? await audioFile.arrayBuffer()
-            : new ArrayBuffer(0);
+          const audioBytes =
+            audioFile && typeof audioFile.arrayBuffer === "function"
+              ? await audioFile.arrayBuffer()
+              : new ArrayBuffer(0);
 
           if (refAudioFile && typeof refAudioFile.arrayBuffer === "function") {
             const refBytes = await refAudioFile.arrayBuffer();
             const clonedAudio = await handleVoiceClone({
               sourceBytes: audioBytes,
-              sourceMime: audioFile?.type || "audio/webm",
+              sourceMime: (audioFile && typeof audioFile !== "string" && audioFile.type) || "audio/webm",
               refBytes,
               refMime: refAudioFile.type || "audio/webm",
-              textToSpeak: cloneText,
+              textToSpeak: typeof cloneText === "string" ? cloneText : "",
               env: mergedEnv,
             });
+            const outMime = detectAudioMime(clonedAudio, "audio/mpeg");
             return new Response(clonedAudio, {
               status: 200,
-              headers: { ...corsHeaders, "Content-Type": "audio/mpeg" },
+              headers: { ...corsHeaders, "Content-Type": outMime },
             });
           }
 
           const outAudio = await handleVoiceTransform({
             audioBytes,
-            mimeType: audioFile.type || "audio/webm",
+            mimeType: (audioFile && typeof audioFile !== "string" && audioFile.type) || "audio/webm",
             targetVoice,
             styleInstruction,
             env: mergedEnv,
           });
 
-          const outMime = targetVoice.startsWith("el:") ? "audio/mpeg" : "audio/wav";
+          const outMime = detectAudioMime(
+            outAudio,
+            targetVoice.startsWith("el:") || targetVoice.startsWith("hf:") ? "audio/mpeg" : "audio/wav"
+          );
           return new Response(outAudio, {
             status: 200,
             headers: { ...corsHeaders, "Content-Type": outMime },
@@ -344,7 +374,10 @@ export default {
         const stylePrompt = body.style || "";
 
         const audioBuffer = await handleTextToSpeech(textToSpeak, voiceName, stylePrompt, mergedEnv);
-        const outMime = voiceName.startsWith("el:") ? "audio/mpeg" : "audio/wav";
+        const outMime = detectAudioMime(
+          audioBuffer,
+          voiceName.startsWith("el:") || voiceName.startsWith("hf:") ? "audio/mpeg" : "audio/wav"
+        );
 
         return new Response(audioBuffer, {
           status: 200,
@@ -361,3 +394,28 @@ export default {
     return new Response("Not Found", { status: 404, headers: corsHeaders });
   },
 };
+
+function detectAudioMime(buffer, fallback = "audio/mpeg") {
+  if (!buffer || buffer.byteLength < 4) return fallback;
+  const bytes = new Uint8Array(buffer, 0, Math.min(12, buffer.byteLength));
+  // RIFF -> WAV
+  if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) {
+    return "audio/wav";
+  }
+  // OggS -> OGG
+  if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) {
+    return "audio/ogg";
+  }
+  // fLaC -> FLAC
+  if (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) {
+    return "audio/flac";
+  }
+  // ID3 or MPEG sync -> MP3
+  if (
+    (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
+    (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)
+  ) {
+    return "audio/mpeg";
+  }
+  return fallback;
+}
