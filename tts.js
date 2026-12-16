@@ -1,318 +1,197 @@
-// توليد الصوت عبر محرك ElevenLabs الرسمي مع التدوير التلقائي للمفاتيح
-async function generateViaElevenLabs(text, voiceId, stylePrompt, elevenKeys) {
-  if (!elevenKeys || elevenKeys.length === 0) {
-    throw new Error("لم يتم العثور على مفتاح ElevenLabs API؛ أضف مفتاحك في Cloudflare أو في إعدادات التطبيق.");
+// تحويل النص إلى صوت: ElevenLabs + Gemini 2.5 TTS (مع تدوير GEMINI_API_KEYS) + Hugging Face Neural
+export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey) {
+  const cleanText = (text || "").trim();
+  if (!cleanText) {
+    throw new Error("النص المراد تحويله فارغ.");
   }
 
-  let stability = 0.45;
-  let similarityBoost = 0.80;
-  let styleValue = 0.25;
+  // 1. إذا كان الصوت المختار من ElevenLabs (يبدأ بـ el:)
+  if (voiceName && voiceName.startsWith("el:")) {
+    const rawVoiceId = voiceName.slice(3);
+    const elevenKeys = envOrKey?.ALL_ELEVEN_KEYS || [
+      ...(envOrKey?.ELEVENLABS_API_KEYS ? envOrKey.ELEVENLABS_API_KEYS.split(",") : []),
+      envOrKey?.ELEVENLABS_API_KEY,
+    ].map((k) => k && k.trim()).filter(Boolean);
 
-  if (stylePrompt.includes("همس")) {
-    stability = 0.30;
-    styleValue = 0.55;
-  } else if (stylePrompt.includes("حماس")) {
-    stability = 0.35;
-    styleValue = 0.70;
-  } else if (stylePrompt.includes("درامية")) {
-    stability = 0.32;
-    styleValue = 0.65;
-  } else if (stylePrompt.includes("عفوية")) {
-    stability = 0.40;
-    styleValue = 0.45;
-  }
+    if (elevenKeys.length === 0) {
+      throw new Error("لم يتم توفير مفتاح ElevenLabs API.");
+    }
 
-  let lastError = "فشلت جميع مفاتيح ElevenLabs";
-
-  for (const apiKey of elevenKeys) {
-    try {
-      const protocol = "https://";
-      const host = "api.elevenlabs.io";
-      const endpoint = `${protocol}${host}/v1/text-to-speech/${voiceId}`;
-
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "xi-api-key": apiKey,
-          "Content-Type": "application/json",
-          "Accept": "audio/mpeg",
-        },
-        body: JSON.stringify({
-          text,
-          model_id: "eleven_flash_v2_5",
-          voice_settings: {
-            stability,
-            similarity_boost: similarityBoost,
-            style: styleValue,
-            use_speaker_boost: true,
+    let lastElevenErr = "فشل التوليد عبر ElevenLabs";
+    for (const apiKey of elevenKeys) {
+      try {
+        const protocol = "https://";
+        const host = "api.elevenlabs.io";
+        const res = await fetch(`${protocol}${host}/v1/text-to-speech/${rawVoiceId}`, {
+          method: "POST",
+          headers: {
+            "xi-api-key": apiKey,
+            "Content-Type": "application/json",
+            "Accept": "audio/mpeg",
           },
-        }),
-      });
+          body: JSON.stringify({
+            text: cleanText,
+            model_id: "eleven_multilingual_v2",
+            voice_settings: {
+              stability: 0.5,
+              similarity_boost: 0.8,
+              style: 0.25,
+              use_speaker_boost: true,
+            },
+          }),
+        });
 
-      if (res.ok) {
-        return await res.arrayBuffer();
-      } else {
-        const errText = await res.text();
-        lastError = `ElevenLabs (${res.status}): ${errText.slice(0, 140)}`;
-        if (res.status === 401 || res.status === 402 || res.status === 429 || res.status === 400) {
-          continue;
+        if (res.ok) {
+          return await res.arrayBuffer();
         }
-        break;
-      }
-    } catch (e) {
-      lastError = e.message;
-    }
-  }
-
-  throw new Error(lastError);
-}
-// توليد الصوت عبر محرك Hugging Face Neural (Microsoft Neural Voices)
-async function generateViaHuggingFace(text, neuralVoiceId, hfToken) {
-  const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
-  const shortId = (neuralVoiceId || "ar-SY-AmanyNeural").trim();
-  const baseUrl = "https://" + "innoai-" + "edge-tts-text-to-speech." + "hf.space";
-
-  let endpoint = "/gradio_api/call/tts_interface";
-  try {
-    const cfgRes = await fetch(baseUrl + "/config", { headers: authHeaders });
-    if (cfgRes.ok) {
-      const cfg = await cfgRes.json();
-      const dep = (cfg.dependencies || []).find(
-        (d) => d.api_name && (d.api_name.includes("tts") || d.api_name.includes("predict"))
-      );
-      if (dep && dep.api_name) {
-        endpoint = `/gradio_api/call/${dep.api_name.replace(/^\//, "")}`;
+        lastElevenErr = `خطأ ElevenLabs (${res.status})`;
+      } catch (e) {
+        lastElevenErr = e.message;
       }
     }
-  } catch (_) {}
-
-  const fullNames = {
-    "ar-SA-HamedNeural": "ar-SA-HamedNeural - Arabic (Saudi Arabia)",
-    "ar-SA-ZariyahNeural": "ar-SA-ZariyahNeural - Arabic (Saudi Arabia)",
-    "ar-EG-ShakirNeural": "ar-EG-ShakirNeural - Arabic (Egypt)",
-    "ar-EG-SalmaNeural": "ar-EG-SalmaNeural - Arabic (Egypt)",
-    "ar-SY-LaithNeural": "ar-SY-LaithNeural - Arabic (Syria)",
-    "ar-SY-AmanyNeural": "ar-SY-AmanyNeural - Arabic (Syria)",
-    "ar-AE-HamdanNeural": "ar-AE-HamdanNeural - Arabic (United Arab Emirates)",
-    "en-US-AndrewNeural": "en-US-AndrewNeural - English (United States)",
-    "en-US-EmmaNeural": "en-US-EmmaNeural - English (United States)",
-  };
-
-  const candidates = [shortId, fullNames[shortId]].filter(Boolean);
-
-  for (const candidateVoice of candidates) {
-    const initRes = await fetch(baseUrl + endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders },
-      body: JSON.stringify({ data: [text, candidateVoice, 0, 0] }),
-    });
-
-    if (!initRes.ok) continue;
-
-    const { event_id } = await initRes.json();
-    const resultRes = await fetch(baseUrl + `${endpoint}/${event_id}`, {
-      headers: authHeaders,
-    });
-
-    const streamText = await resultRes.text();
-    if (streamText.includes("event: error")) continue;
-
-    for (const line of streamText.split("\n")) {
-      if (line.startsWith("data: ")) {
-        try {
-          const parsed = JSON.parse(line.slice(6));
-          if (Array.isArray(parsed)) {
-            for (const item of parsed) {
-              let rawUrl = null;
-              if (typeof item === "string" && (item.includes(".mp3") || item.includes(".wav") || item.startsWith("http") || item.startsWith("/"))) {
-                rawUrl = item;
-              } else if (item && typeof item === "object") {
-                rawUrl = item.url || (item.path ? `/gradio_api/file=${item.path}` : null);
-              }
-
-              if (rawUrl) {
-                const fullUrl = rawUrl.startsWith("http") ? rawUrl : baseUrl + (rawUrl.startsWith("/") ? rawUrl : "/" + rawUrl);
-                const audioRes = await fetch(fullUrl, { headers: authHeaders });
-                if (audioRes.ok) {
-                  return await audioRes.arrayBuffer();
-                }
-              }
-            }
-          }
-        } catch (_) {}
-      }
-    }
+    throw new Error(lastElevenErr);
   }
 
-  throw new Error("HF_UNAVAILABLE");
-}
-
-function splitTextIntoChunks(text, maxLen = 350) {
-  if (text.length <= maxLen) return [text];
-  const sentences = text.split(/(?<=[.!?،؟\n])\s+/);
-  const chunks = [];
-  let current = "";
-  for (const s of sentences) {
-    if ((current + " " + s).trim().length <= maxLen) {
-      current = (current + " " + s).trim();
-    } else {
-      if (current) chunks.push(current);
-      current = s.trim();
-    }
+  // 2. إذا كان الصوت المختار من Hugging Face / Microsoft Neural (يبدأ بـ hf:)
+  if (voiceName && voiceName.startsWith("hf:")) {
+    return await generateViaHuggingFaceTTS(cleanText, voiceName.slice(3), envOrKey?.HF_TOKEN);
   }
-  if (current) chunks.push(current);
-  return chunks.length > 0 ? chunks : [text];
-}
 
-function concatUint8Arrays(arrays) {
-  const totalLength = arrays.reduce((sum, arr) => sum + arr.length, 0);
-  const result = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const arr of arrays) {
-    result.set(arr, offset);
-    offset += arr.length;
+  // 3. الأصوات الافتراضية: Gemini 2.5 Flash Preview TTS (تدوير تلقائي عبر GEMINI_API_KEYS)
+  const geminiKeys = typeof envOrKey === "string"
+    ? [envOrKey]
+    : (envOrKey?.ALL_GEMINI_KEYS || [
+        ...(envOrKey?.GEMINI_API_KEYS ? envOrKey.GEMINI_API_KEYS.split(",") : []),
+        envOrKey?.GEMINI_API_KEY,
+      ].map((k) => k && k.trim()).filter(Boolean));
+
+  if (geminiKeys.length === 0) {
+    throw new Error("لم يتم ضبط متغير GEMINI_API_KEYS في السيرفر.");
   }
-  return result;
-}
-async function generateSingleChunkGemini(chunkText, geminiVoice, stylePrompt, keys, startIndex = 0) {
-  const promptText = stylePrompt
-    ? `تقمّص دور إنسان حقيقي يتحدث بعفوية وواقعية تامة (وليس قارئاً آلياً)، وأدِّ النص التالي بأسلوب (${stylePrompt}) مع تنفس طبيعي وتوقفات واقعية ومشاعر صادقة:\n${chunkText}`
-    : `تحدث كإنسان حقيقي بعفوية ودفء ووضوح تام دون أي طابع آلي:\n${chunkText}`;
 
-  let lastError = "لم يتم تكوين مفتاح Gemini";
+  const promptText = stylePrompt && stylePrompt.trim()
+    ? `اقرأ النص التالي بنبرة (${stylePrompt.trim()}): ${cleanText}`
+    : cleanText;
 
-  const rotatedKeys = [
-    ...keys.slice(startIndex % keys.length),
-    ...keys.slice(0, startIndex % keys.length),
-  ];
-
-  for (const apiKey of rotatedKeys) {
+  let lastGeminiError = "فشل التوليد عبر Gemini";
+  for (const apiKey of geminiKeys) {
     try {
-      const protocol = "https://";
-      const host = "generativelanguage." + "googleapis.com";
-      const endpoint = protocol + host + "/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=" + apiKey;
-
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 20000);
+      const gProtocol = "https://";
+      const gHost = "https://googleapis.com";
+      const endpoint = `${gProtocol}${gHost}/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`;
 
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
         body: JSON.stringify({
           contents: [{ parts: [{ text: promptText }] }],
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: {
               voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: geminiVoice },
+                prebuiltVoiceConfig: {
+                  voiceName: voiceName || "Charon",
+                },
               },
             },
           },
         }),
       });
 
-      clearTimeout(timeoutId);
-
-      if (res.ok) {
-        const data = await res.json();
-        const base64Audio = data?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-        if (base64Audio) {
-          const binaryStr = atob(base64Audio);
-          const pcmBytes = new Uint8Array(binaryStr.length);
-          for (let i = 0; i < binaryStr.length; i++) {
-            pcmBytes[i] = binaryStr.charCodeAt(i);
-          }
-          return pcmBytes;
-        }
-      } else {
-        const errText = await res.text();
-        lastError = `Gemini (${res.status}): ${errText.slice(0, 120)}`;
-        if (res.status !== 429 && res.status !== 524 && res.status !== 503) break;
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        lastGeminiError = errData.error?.message || `خطأ Gemini (${res.status})`;
+        continue;
       }
-    } catch (e) {
-      lastError = e.name === "AbortError" ? "انتهت مهلة المفتاح، جاري المحاولة بمفتاح آخر" : e.message;
+
+      const data = await res.json();
+      const inlineAudio = data.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+      if (inlineAudio && inlineAudio.data) {
+        return pcmBase64ToWavBuffer(inlineAudio.data, 24000);
+      }
+      lastGeminiError = "لم يُرجع Gemini بيانات صوتية.";
+    } catch (err) {
+      lastGeminiError = err.message;
     }
   }
 
-  throw new Error(lastError);
+  throw new Error(lastGeminiError);
 }
 
-async function generateViaGemini(text, geminiVoice, stylePrompt, keys) {
-  const chunks = splitTextIntoChunks(text, 350);
-  const pcmParts = await Promise.all(
-    chunks.map((chunk, idx) => generateSingleChunkGemini(chunk, geminiVoice, stylePrompt, keys, idx))
-  );
+async function generateViaHuggingFaceTTS(text, neuralVoiceId, hfToken) {
+  const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
+  const spaceUrl = "https://" + "innoai-" + "edge-tts-text-to-speech." + "hf.space";
 
-  const combinedPcm = concatUint8Arrays(pcmParts);
-  return pcmToWav(combinedPcm.buffer, 24000);
-}
+  const initRes = await fetch(`${spaceUrl}/gradio_api/call/tts_interface`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders },
+    body: JSON.stringify({
+      data: [text, neuralVoiceId, 0, 0],
+    }),
+  });
 
-export async function handleTextToSpeech(text, voiceName = "el:pNInz6obpgDQGcFmaJgB", stylePrompt = "", envOrKey) {
-  const hfToken = typeof envOrKey === "object" ? envOrKey?.HF_TOKEN : null;
-  const elevenKeys = typeof envOrKey === "object" ? (envOrKey?.ALL_ELEVEN_KEYS || []) : [];
-  const keys = typeof envOrKey === "string"
-    ? [envOrKey]
-    : [
-        envOrKey?.GEMINI_API_KEY,
-        envOrKey?.GEMINI_API_KEY_2,
-        envOrKey?.GEMINI_API_KEY_3,
-        envOrKey?.GEMINI_API_KEY_4,
-        envOrKey?.GEMINI_API_KEY_5,
-      ].filter(Boolean);
-
-  // 1. أصوات ElevenLabs الرسمية (تعمل مباشرة عبر ElevenLabs API وتُظهر أي خطأ في المفتاح بوضوح)
-  if (voiceName && voiceName.startsWith("el:")) {
-    const elevenVoiceId = voiceName.replace("el:", "").trim();
-    if (elevenKeys.length === 0) {
-      throw new Error("لم يتم العثور على مفتاح ElevenLabs API؛ أضف مفتاحك في Cloudflare أو في إعدادات التطبيق.");
-    }
-    return await generateViaElevenLabs(text, elevenVoiceId, stylePrompt, elevenKeys);
+  if (!initRes.ok) {
+    throw new Error("تعذر الاتصال بسيرفر Hugging Face TTS.");
   }
 
-  // 2. أصوات Hugging Face / Microsoft Neural الحقيقية (مع احتياطي ذكي مطابق للجنس)
-  if (voiceName && voiceName.startsWith("hf:")) {
-    const cleanVoiceId = voiceName.replace("hf:", "").trim();
-    try {
-      return await generateViaHuggingFace(text, cleanVoiceId, hfToken);
-    } catch (_) {
-      const femaleNeural = ["ar-SY-AmanyNeural", "ar-SA-ZariyahNeural", "ar-EG-SalmaNeural", "en-US-EmmaNeural"];
-      const fallbackGemini = femaleNeural.includes(cleanVoiceId) ? "Kore" : "Charon";
-      return await generateViaGemini(text, fallbackGemini, stylePrompt, keys);
+  const { event_id } = await initRes.json();
+  const resultRes = await fetch(`${spaceUrl}/gradio_api/call/tts_interface/${event_id}`, {
+    headers: authHeaders,
+  });
+
+  const streamText = await resultRes.text();
+  for (const line of streamText.split("\n")) {
+    if (line.startsWith("data: ")) {
+      try {
+        const parsed = JSON.parse(line.slice(6));
+        if (Array.isArray(parsed) && parsed[0]) {
+          const item = parsed[0];
+          const rawUrl = typeof item === "string" ? item : item.url || (item.path ? `/gradio_api/file=${item.path}` : null);
+          if (rawUrl) {
+            const fullUrl = rawUrl.startsWith("http") ? rawUrl : `${spaceUrl}${rawUrl.startsWith("/") ? rawUrl : "/" + rawUrl}`;
+            const audioRes = await fetch(fullUrl, { headers: authHeaders });
+            if (audioRes.ok) {
+              return await audioRes.arrayBuffer();
+            }
+          }
+        }
+      } catch (_) {}
     }
   }
 
-  // 3. أصوات Gemini AI الرسمية
-  return await generateViaGemini(text, voiceName, stylePrompt, keys);
+  throw new Error("لم يتم استلام ملف صوتي من Hugging Face TTS.");
 }
 
-export function pcmToWav(pcmBytes, sampleRate = 24000) {
-  const numChannels = 1;
-  const bitsPerSample = 16;
-  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
-  const blockAlign = (numChannels * bitsPerSample) / 8;
-  const dataSize = pcmBytes.byteLength;
-  const buffer = new ArrayBuffer(44 + dataSize);
-  const view = new DataView(buffer);
+function pcmBase64ToWavBuffer(base64Pcm, sampleRate = 24000) {
+  const binaryStr = atob(base64Pcm);
+  const pcmLen = binaryStr.length;
+  const wavBuffer = new ArrayBuffer(44 + pcmLen);
+  const view = new DataView(wavBuffer);
 
-  const writeString = (offset, str) => {
-    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  const writeStr = (offset, str) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
   };
 
-  writeString(0, "RIFF");
-  view.setUint32(4, 36 + dataSize, true);
-  writeString(8, "WAVE");
-  writeString(12, "fmt ");
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + pcmLen, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
-  view.setUint16(22, numChannels, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, byteRate, true);
-  view.setUint16(32, blockAlign, true);
-  view.setUint16(34, bitsPerSample, true);
-  writeString(36, "data");
-  view.setUint32(40, dataSize, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, pcmLen, true);
 
-  new Uint8Array(buffer, 44).set(new Uint8Array(pcmBytes));
-  return buffer;
+  const bytes = new Uint8Array(wavBuffer, 44);
+  for (let i = 0; i < pcmLen; i++) {
+    bytes[i] = binaryStr.charCodeAt(i);
+  }
+
+  return wavBuffer;
 }
