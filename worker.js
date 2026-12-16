@@ -28,10 +28,14 @@ export default {
       env.ELEVENLABS_API_KEY_3,
     ].map((k) => k && k.trim()).filter(Boolean);
 
+    // تفعيل قراءة مفاتيح Hugging Face المتعددة المفصولة بفواصل
     const serverHfKeys = [
       ...(env.HF_TOKENS ? env.HF_TOKENS.split(",") : []),
+      ...(env.HUGGINGFACE_API_KEYS ? env.HUGGINGFACE_API_KEYS.split(",") : []),
       env.HF_TOKEN,
+      env.HUGGINGFACE_API_KEY,
     ].map((k) => k && k.trim()).filter(Boolean);
+    const uniqueHfKeys = [...new Set(serverHfKeys)];
 
     const customKeysHeader = request.headers.get("X-ElevenLabs-Keys") || "";
     const customElevenKeys = customKeysHeader
@@ -46,8 +50,8 @@ export default {
           message: "سيرفر الصوت الاحترافي والتعبيري (ElevenLabs + Gemini + Bark + CosyVoice) يعمل بنجاح!",
           activeElevenLabsKeys: serverElevenKeys.length,
           activeGeminiKeys: serverGeminiKeys.length,
-          activeHuggingFaceKeys: serverHfKeys.length,
-          fallbackReady: serverHfKeys.length > 0,
+          activeHuggingFaceKeys: uniqueHfKeys.length,
+          fallbackReady: uniqueHfKeys.length > 0,
         }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
@@ -98,7 +102,6 @@ export default {
         elevenError = "لم يتم إضافة مفتاح ElevenLabs API";
       }
 
-      // 1. عائلة أصوات Bark التعبيرية (ضحك، همس، شهقة، تنفس)
       const barkVoices = [
         { id: "bark:v2/ar_speaker_1", provider: "bark", name: "Bark Sami", gender: "male", description: "تعبيري بشري (يدعم الضحك والهمس)" },
         { id: "bark:v2/ar_speaker_2", provider: "bark", name: "Bark Zaid", gender: "male", description: "تعبيري بشري حيوي متفاعل" },
@@ -108,7 +111,6 @@ export default {
         { id: "bark:v2/en_speaker_9", provider: "bark", name: "Bark Emma", gender: "female", description: "English Expressive Human" },
       ];
 
-      // 2. عائلة أصوات CosyVoice 2 / F5-TTS العاطفية المتقدمة
       const expressiveAiVoices = [
         { id: "cosy:ar_natural_male", provider: "cosyvoice", name: "Cosy Tareq", gender: "male", description: "عاطفي بشري متدفق بنبرات واقعية" },
         { id: "cosy:ar_natural_female", provider: "cosyvoice", name: "Cosy Layla", gender: "female", description: "عاطفي بشري رقيق وطبيعي" },
@@ -119,7 +121,7 @@ export default {
       let hfVoices = [];
       try {
         const hfUrl = "https://innoai-edge-tts-text-to-speech.hf.space/config";
-        const hfHeaders = serverHfKeys[0] ? { Authorization: `Bearer ${serverHfKeys[0]}` } : {};
+        const hfHeaders = uniqueHfKeys[0] ? { Authorization: `Bearer ${uniqueHfKeys[0]}` } : {};
         const cfgRes = await fetch(hfUrl, { headers: hfHeaders });
         if (cfgRes.ok) {
           const cfg = await cfgRes.json();
@@ -210,7 +212,6 @@ export default {
       );
     }
 
-    // وسيط مجاني لجلب عينات المعاينة الجاهزة لـ ElevenLabs بدون استهلاك رصيد
     if (url.pathname === "/api/preview-proxy" && request.method === "GET") {
       const targetRaw = (url.searchParams.get("url") || "").trim();
       if (!targetRaw) {
@@ -296,7 +297,6 @@ export default {
       }
     }
 
-    // المعاينات
     if (url.pathname === "/api/preview" && request.method === "GET") {
       const voice = (url.searchParams.get("voice") || "").trim();
       if (voice && !voice.startsWith("el:") && !voice.startsWith("hf:") && !voice.startsWith("bark:") && !voice.startsWith("cosy:") && !voice.startsWith("f5:")) {
@@ -307,7 +307,11 @@ export default {
           const sampleText = voice.startsWith("bark:")
             ? "مرحباً! [laughs] هذا نموذج لصوتي التعبيري البشري."
             : "مرحباً، هذا نموذج تجريبي لصوتي.";
-          const audioBuffer = await handleTextToSpeech(sampleText, voice, "", env);
+          const hfEnvForPreview = {
+            ...env,
+            HF_TOKEN: uniqueHfKeys[0] || env.HF_TOKEN,
+          };
+          const audioBuffer = await handleTextToSpeech(sampleText, voice, "", hfEnvForPreview);
           return new Response(audioBuffer, {
             status: 200,
             headers: {
@@ -406,6 +410,7 @@ export default {
           ...env,
           ALL_ELEVEN_KEYS: [...new Set([...customElevenKeys, ...serverElevenKeys])],
           ALL_GEMINI_KEYS: [...new Set(serverGeminiKeys)],
+          HF_TOKEN: uniqueHfKeys[0] || env.HF_TOKEN,
         };
 
         const contentType = request.headers.get("content-type") || "";
@@ -501,7 +506,7 @@ function detectAudioMime(buffer, fallback = "audio/mpeg") {
   if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) {
     return "audio/ogg";
   }
-  if (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) {
+  if, (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) {
     return "audio/flac";
   }
   if (
