@@ -1,63 +1,90 @@
 // استنساخ الصوت الفعلي عبر ElevenLabs Instant Voice Cloning + بديل Zero-Shot حقيقي مجاني
 export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refMime, textToSpeak, env }) {
-  const elevenKeys = env?.ALL_ELEVEN_KEYS || [];
+  if (!refBytes || refBytes.byteLength === 0) {
+    throw new Error("العينة الصوتية المرجعية فارغة.");
+  }
+
+  const elevenKeys = env?.ALL_ELEVEN_KEYS || [
+    ...(env?.ELEVENLABS_API_KEYS ? env.ELEVENLABS_API_KEYS.split(",") : []),
+    env?.ELEVENLABS_API_KEY,
+    env?.ELEVENLABS_API_KEY_2,
+    env?.ELEVENLABS_API_KEY_3,
+  ].map((k) => k && k.trim()).filter(Boolean);
+
   const hfToken = env?.HF_TOKEN || null;
+
+  const cleanRefMime = (refMime || "audio/webm").split(";")[0].trim() || "audio/webm";
+  const refExt = extFromMime(cleanRefMime);
+  const cleanSourceMime = (sourceMime || "audio/webm").split(";")[0].trim() || "audio/webm";
+  const sourceExt = extFromMime(cleanSourceMime);
+
+  let lastElevenErr = "";
 
   for (const apiKey of elevenKeys) {
     let createdVoiceId = null;
     try {
-      const protocol = "https://";
-      const host = "api.elevenlabs.io";
-
       const addForm = new FormData();
       addForm.append("name", `SyllaClone_${Date.now()}`);
       addForm.append("description", "Temporary instant voice clone");
       addForm.append("remove_background_noise", "true");
       addForm.append(
         "files",
-        new Blob([refBytes], { type: refMime || "audio/webm" }),
-        "reference_sample.webm"
+        new Blob([refBytes], { type: cleanRefMime }),
+        `reference_sample.${refExt}`
       );
 
-      const addRes = await fetch(`${protocol}${host}/v1/voices/add`, {
+      const addRes = await fetch("https://api.elevenlabs.io/v1/voices/add", {
         method: "POST",
         headers: { "xi-api-key": apiKey },
         body: addForm,
       });
 
       if (!addRes.ok) {
+        const errBody = await addRes.text().catch(() => "");
+        lastElevenErr = `(${addRes.status}) ${errBody}`.trim();
         continue;
       }
 
       const addData = await addRes.json();
       createdVoiceId = addData.voice_id;
+      if (!createdVoiceId) {
+        continue;
+      }
 
       if (textToSpeak && textToSpeak.trim()) {
-        const ttsRes = await fetch(`${protocol}${host}/v1/text-to-speech/${createdVoiceId}`, {
-          method: "POST",
-          headers: {
-            "xi-api-key": apiKey,
-            "Content-Type": "application/json",
-            "Accept": "audio/mpeg",
-          },
-          body: JSON.stringify({
-            text: textToSpeak.trim(),
-            model_id: "eleven_multilingual_v2",
-            voice_settings: {
-              stability: 0.45,
-              similarity_boost: 0.92,
-              style: 0.30,
-              use_speaker_boost: true,
+        const ttsRes = await fetch(
+          `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(createdVoiceId)}`,
+          {
+            method: "POST",
+            headers: {
+              "xi-api-key": apiKey,
+              "Content-Type": "application/json",
+              "Accept": "audio/mpeg",
             },
-          }),
-        });
+            body: JSON.stringify({
+              text: textToSpeak.trim(),
+              model_id: "eleven_multilingual_v2",
+              voice_settings: {
+                stability: 0.45,
+                similarity_boost: 0.92,
+                style: 0.30,
+                use_speaker_boost: true,
+              },
+            }),
+          }
+        );
 
         if (ttsRes.ok) {
           return await ttsRes.arrayBuffer();
         }
+        lastElevenErr = `خطأ التوليد (${ttsRes.status})`;
       } else if (sourceBytes && sourceBytes.byteLength > 0) {
         const stsForm = new FormData();
-        stsForm.append("audio", new Blob([sourceBytes], { type: sourceMime || "audio/webm" }), "source.webm");
+        stsForm.append(
+          "audio",
+          new Blob([sourceBytes], { type: cleanSourceMime }),
+          `source.${sourceExt}`
+        );
         stsForm.append("model_id", "eleven_multilingual_sts_v2");
         stsForm.append("remove_background_noise", "true");
         stsForm.append(
@@ -65,23 +92,26 @@ export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refM
           JSON.stringify({ stability: 0.45, similarity_boost: 0.92, use_speaker_boost: true })
         );
 
-        const stsRes = await fetch(`${protocol}${host}/v1/speech-to-speech/${createdVoiceId}`, {
-          method: "POST",
-          headers: { "xi-api-key": apiKey, "Accept": "audio/mpeg" },
-          body: stsForm,
-        });
+        const stsRes = await fetch(
+          `https://api.elevenlabs.io/v1/speech-to-speech/${encodeURIComponent(createdVoiceId)}`,
+          {
+            method: "POST",
+            headers: { "xi-api-key": apiKey, "Accept": "audio/mpeg" },
+            body: stsForm,
+          }
+        );
 
         if (stsRes.ok) {
           return await stsRes.arrayBuffer();
         }
+        lastElevenErr = `خطأ التحويل (${stsRes.status})`;
       }
-    } catch (_) {
+    } catch (e) {
+      lastElevenErr = e.message;
     } finally {
       if (createdVoiceId) {
         try {
-          const delProtocol = "https://";
-          const delHost = "api.elevenlabs.io";
-          await fetch(`${delProtocol}${delHost}/v1/voices/${createdVoiceId}`, {
+          await fetch(`https://api.elevenlabs.io/v1/voices/${encodeURIComponent(createdVoiceId)}`, {
             method: "DELETE",
             headers: { "xi-api-key": apiKey },
           });
@@ -89,20 +119,25 @@ export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refM
       }
     }
   }
+
   const finalText = (textToSpeak || "").trim();
   if (!finalText) {
-    throw new Error("لاستنساخ الصوت مجاناً بدون باقة ElevenLabs مدفوعة، يرجى كتابة النص المراد نطقه بالصوت المستنسخ.");
+    throw new Error(
+      `لاستنساخ الصوت مجاناً بدون باقة ElevenLabs مدفوعة، يرجى كتابة النص المراد نطقه بالصوت المستنسخ.${
+        lastElevenErr ? ` (تفاصيل ElevenLabs: ${lastElevenErr})` : ""
+      }`
+    );
   }
 
-  return await cloneViaHuggingFaceZeroShot(refBytes, refMime, finalText, hfToken);
+  return await cloneViaHuggingFaceZeroShot(refBytes, cleanRefMime, refExt, finalText, hfToken);
 }
 
-async function cloneViaHuggingFaceZeroShot(refBytes, refMime, textToSpeak, hfToken) {
+async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpeak, hfToken) {
   const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
-  const spaceUrl = "https://" + "resembleai-" + "chatterbox." + "hf.space";
+  const spaceUrl = "https://resembleai-chatterbox.hf.space";
 
   const uploadForm = new FormData();
-  uploadForm.append("files", new Blob([refBytes], { type: refMime || "audio/wav" }), "ref_voice.wav");
+  uploadForm.append("files", new Blob([refBytes], { type: refMime }), `ref_voice.${refExt}`);
 
   const upRes = await fetch(`${spaceUrl}/gradio_api/upload`, {
     method: "POST",
@@ -111,11 +146,15 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, textToSpeak, hfTok
   });
 
   if (!upRes.ok) {
-    throw new Error("سيرفر الاستنساخ المجاني مشغول حالياً؛ أضف مفتاح ElevenLabs مدفوع (Starter+) أو أعد المحاولة بعد دقيقة.");
+    throw new Error(
+      "سيرفر الاستنساخ المجاني مشغول حالياً؛ أضف مفتاح ElevenLabs مدفوع (Starter+) أو أعد المحاولة بعد دقيقة."
+    );
   }
 
-  const uploadedPaths = await upRes.json();
-  const serverFilePath = Array.isArray(uploadedPaths) ? uploadedPaths[0] : null;
+  const uploadedPaths = await upRes.json().catch(() => []);
+  const firstItem = Array.isArray(uploadedPaths) ? uploadedPaths[0] : null;
+  const serverFilePath = typeof firstItem === "string" ? firstItem : firstItem?.path || null;
+
   if (!serverFilePath) {
     throw new Error("تعذر رفع العينة الصوتية لسيرفر الاستنساخ.");
   }
@@ -136,24 +175,42 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, textToSpeak, hfTok
   });
 
   if (!initRes.ok) {
-    throw new Error("تعذر بدء معالجة الاستنساخ الصوتي على السيرفر.");
+    throw new Error(`تعذر بدء معالجة الاستنساخ الصوتي على السيرفر (${initRes.status}).`);
   }
 
-  const { event_id } = await initRes.json();
+  const initData = await initRes.json().catch(() => ({}));
+  const event_id = initData?.event_id;
+  if (!event_id) {
+    throw new Error("لم يستجب سيرفر الاستنساخ المجاني برقم جلسة صالح.");
+  }
+
   const resultRes = await fetch(`${spaceUrl}/gradio_api/call/generate/${event_id}`, {
     headers: authHeaders,
   });
 
+  if (!resultRes.ok) {
+    throw new Error(`تعذر استلام نتيجة الاستنساخ الصوتي (${resultRes.status}).`);
+  }
+
   const streamText = await resultRes.text();
+  if (streamText.includes("event: error")) {
+    throw new Error("حدث خطأ داخل سيرفر الاستنساخ المجاني، يرجى المحاولة بعينة صوتية أوضح.");
+  }
+
   for (const line of streamText.split("\n")) {
     if (line.startsWith("data: ")) {
       try {
         const parsed = JSON.parse(line.slice(6));
         if (Array.isArray(parsed) && parsed[0]) {
           const item = parsed[0];
-          const rawUrl = typeof item === "string" ? item : item.url || (item.path ? `/gradio_api/file=${item.path}` : null);
+          const rawUrl =
+            typeof item === "string"
+              ? item
+              : item.url || (item.path ? `/gradio_api/file=${item.path}` : null);
           if (rawUrl) {
-            const fullUrl = rawUrl.startsWith("http") ? rawUrl : `${spaceUrl}${rawUrl.startsWith("/") ? rawUrl : "/" + rawUrl}`;
+            const fullUrl = rawUrl.startsWith("http")
+              ? rawUrl
+              : `${spaceUrl}${rawUrl.startsWith("/") ? rawUrl : "/" + rawUrl}`;
             const audioRes = await fetch(fullUrl, { headers: authHeaders });
             if (audioRes.ok) {
               return await audioRes.arrayBuffer();
@@ -165,4 +222,14 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, textToSpeak, hfTok
   }
 
   throw new Error("انتهت مهلة الاستنساخ الصوتي المجاني، يرجى المحاولة مرة أخرى.");
+}
+
+function extFromMime(mime) {
+  const m = (mime || "").toLowerCase();
+  if (m.includes("wav") || m.includes("wave")) return "wav";
+  if (m.includes("mpeg") || m.includes("mp3")) return "mp3";
+  if (m.includes("mp4") || m.includes("m4a") || m.includes("aac")) return "m4a";
+  if (m.includes("ogg")) return "ogg";
+  if (m.includes("flac")) return "flac";
+  return "webm";
 }
