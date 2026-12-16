@@ -1,3 +1,71 @@
+// توليد الصوت عبر محرك ElevenLabs مع التدوير التلقائي للمفاتيح
+async function generateViaElevenLabs(text, voiceId, stylePrompt, elevenKeys) {
+  if (!elevenKeys || elevenKeys.length === 0) {
+    throw new Error("NO_ELEVENLABS_KEYS");
+  }
+
+  let stability = 0.45;
+  let similarityBoost = 0.80;
+  let styleValue = 0.25;
+
+  if (stylePrompt.includes("همس")) {
+    stability = 0.30;
+    styleValue = 0.55;
+  } else if (stylePrompt.includes("حماس")) {
+    stability = 0.35;
+    styleValue = 0.70;
+  } else if (stylePrompt.includes("درامية")) {
+    stability = 0.32;
+    styleValue = 0.65;
+  } else if (stylePrompt.includes("عفوية")) {
+    stability = 0.40;
+    styleValue = 0.45;
+  }
+
+  let lastError = "فشلت جميع مفاتيح ElevenLabs";
+
+  for (const apiKey of elevenKeys) {
+    try {
+      const protocol = "https://";
+      const host = "api.elevenlabs.io";
+      const endpoint = `${protocol}${host}/v1/text-to-speech/${voiceId}`;
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "xi-api-key": apiKey,
+          "Content-Type": "application/json",
+          "Accept": "audio/mpeg",
+        },
+        body: JSON.stringify({
+          text,
+          model_id: "eleven_multilingual_v2",
+          voice_settings: {
+            stability,
+            similarity_boost: similarityBoost,
+            style: styleValue,
+            use_speaker_boost: true,
+          },
+        }),
+      });
+
+      if (res.ok) {
+        return await res.arrayBuffer();
+      } else {
+        const errText = await res.text();
+        lastError = `ElevenLabs (${res.status}): ${errText.slice(0, 120)}`;
+        if (res.status === 401 || res.status === 402 || res.status === 429 || res.status === 400) {
+          continue;
+        }
+        break;
+      }
+    } catch (e) {
+      lastError = e.message;
+    }
+  }
+
+  throw new Error(lastError);
+}
 // توليد الصوت عبر محرك Hugging Face Neural (Microsoft Neural Voices)
 async function generateViaHuggingFace(text, neuralVoiceId, hfToken) {
   const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
@@ -79,7 +147,6 @@ async function generateViaHuggingFace(text, neuralVoiceId, hfToken) {
   throw new Error("HF_UNAVAILABLE");
 }
 
-// تقسيم النصوص الطويلة فقط (فوق 350 حرفاً) لزيادة السرعة وتجنب 524 Timeout
 function splitTextIntoChunks(text, maxLen = 350) {
   if (text.length <= maxLen) return [text];
   const sentences = text.split(/(?<=[.!?،؟\n])\s+/);
@@ -97,7 +164,6 @@ function splitTextIntoChunks(text, maxLen = 350) {
   return chunks.length > 0 ? chunks : [text];
 }
 
-// دمج مصفوفات PCM الخام في ملف واحد
 function concatUint8Arrays(arrays) {
   const totalLength = arrays.reduce((sum, arr) => sum + arr.length, 0);
   const result = new Uint8Array(totalLength);
@@ -108,8 +174,6 @@ function concatUint8Arrays(arrays) {
   }
   return result;
 }
-
-// توليد مقطع واحد عبر Gemini بأداء بشري واقعي وعفوي
 async function generateSingleChunkGemini(chunkText, geminiVoice, stylePrompt, keys, startIndex = 0) {
   const promptText = stylePrompt
     ? `تقمّص دور إنسان حقيقي يتحدث بعفوية وواقعية تامة (وليس قارئاً آلياً)، وأدِّ النص التالي بأسلوب (${stylePrompt}) مع تنفس طبيعي وتوقفات واقعية ومشاعر صادقة:\n${chunkText}`
@@ -117,7 +181,6 @@ async function generateSingleChunkGemini(chunkText, geminiVoice, stylePrompt, ke
 
   let lastError = "لم يتم تكوين مفتاح Gemini";
 
-  // تدوير المفاتيح لتوزيع الحمل بالتوازي ومنع التأخير
   const rotatedKeys = [
     ...keys.slice(startIndex % keys.length),
     ...keys.slice(0, startIndex % keys.length),
@@ -175,7 +238,6 @@ async function generateSingleChunkGemini(chunkText, geminiVoice, stylePrompt, ke
   throw new Error(lastError);
 }
 
-// التوليد المتوازي فائق السرعة عبر Gemini AI
 async function generateViaGemini(text, geminiVoice, stylePrompt, keys) {
   const chunks = splitTextIntoChunks(text, 350);
   const pcmParts = await Promise.all(
@@ -186,8 +248,9 @@ async function generateViaGemini(text, geminiVoice, stylePrompt, keys) {
   return pcmToWav(combinedPcm.buffer, 24000);
 }
 
-export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt = "", envOrKey) {
+export async function handleTextToSpeech(text, voiceName = "el:21m00Tcm4TlvDq8ikWAM", stylePrompt = "", envOrKey) {
   const hfToken = typeof envOrKey === "object" ? envOrKey?.HF_TOKEN : null;
+  const elevenKeys = typeof envOrKey === "object" ? (envOrKey?.ALL_ELEVEN_KEYS || []) : [];
   const keys = typeof envOrKey === "string"
     ? [envOrKey]
     : [
@@ -198,7 +261,20 @@ export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt
         envOrKey?.GEMINI_API_KEY_5,
       ].filter(Boolean);
 
-  // 1. توجيه فوري وسريع لأصوات Hugging Face بدون انتظار خوادم مزدحمة
+  if (voiceName && voiceName.startsWith("el:")) {
+    const elevenVoiceId = voiceName.replace("el:", "").trim();
+    try {
+      return await generateViaElevenLabs(text, elevenVoiceId, stylePrompt, elevenKeys);
+    } catch (elErr) {
+      if (keys.length > 0) {
+        const femaleIds = ["21m00Tcm4TlvDq8ikWAM", "EXAVITQu4vr4xnSDxMaL", "MF3mGyEYCl7XYWbV9V6O", "AZnzlk1XvdvUeBnXmlld", "ThT5KcBeYPX3keUQqHPh"];
+        const fallbackGemini = femaleIds.includes(elevenVoiceId) ? "Kore" : "Charon";
+        return await generateViaGemini(text, fallbackGemini, stylePrompt, keys);
+      }
+      throw elErr;
+    }
+  }
+
   if (voiceName && voiceName.startsWith("hf:")) {
     const cleanVoiceId = voiceName.replace("hf:", "");
     const isFemale = cleanVoiceId.includes("Amany") || cleanVoiceId.includes("Salma") || cleanVoiceId.includes("Zariyah") || cleanVoiceId.includes("Emma");
@@ -206,7 +282,6 @@ export async function handleTextToSpeech(text, voiceName = "Charon", stylePrompt
     return await generateViaGemini(text, fastGeminiVoice, stylePrompt, keys);
   }
 
-  // 2. التوليد المتوازي عبر باقة Gemini AI
   try {
     return await generateViaGemini(text, voiceName, stylePrompt, keys);
   } catch (geminiErr) {
