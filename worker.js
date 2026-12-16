@@ -30,7 +30,20 @@ export default {
       env.ELEVENLABS_API_KEY_3,
     ].map((k) => k && k.trim()).filter(Boolean);
 
-        if (url.pathname === "/api/voices" && request.method === "GET") {
+    if (url.pathname === "/" || url.pathname === "/status") {
+      return new Response(
+        JSON.stringify({
+          status: "online",
+          message: "سيرفر الصوت الاحترافي (ElevenLabs + Gemini + Neural) يعمل بنجاح!",
+          activeElevenLabsKeys: serverElevenKeys.length,
+          activeGeminiKeys: activeGeminiCount,
+          fallbackReady: Boolean(env.HF_TOKEN),
+        }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (url.pathname === "/api/voices" && request.method === "GET") {
       const customKeysHeader = request.headers.get("X-ElevenLabs-Keys") || "";
       const customKeys = customKeysHeader.split(",").map((k) => k.trim()).filter(Boolean);
       const allKeys = [...new Set([...customKeys, ...serverElevenKeys])];
@@ -145,97 +158,6 @@ export default {
         { id: "Sadachbia", provider: "gemini", name: "Sadachbia (سعد الأخبية)", gender: "female", description: "أنثى حيوية وطبيعية" },
         { id: "Sulafat", provider: "gemini", name: "Sulafat (السلحفاة)", gender: "female", description: "أنثى دافئة وحنونة" },
         { id: "Vindemiatrix", provider: "gemini", name: "Vindemiatrix (العواء)", gender: "female", description: "أنثى لطيفة وهادئة" },
-      ];
-
-      return new Response(
-        JSON.stringify({
-          elevenlabs: elevenVoices,
-          elevenError,
-          gemini: geminiVoices,
-          huggingface: hfVoices,
-        }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-
-      return new Response(
-        JSON.stringify({
-          status: "online",
-          message: "سيرفر الصوت الاحترافي (ElevenLabs + Gemini + Neural) يعمل بنجاح!",
-          activeElevenLabsKeys: serverElevenKeys.length,
-          activeGeminiKeys: activeGeminiCount,
-          fallbackReady: Boolean(env.HF_TOKEN),
-        }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    if (url.pathname === "/api/voices" && request.method === "GET") {
-      const customKeysHeader = request.headers.get("X-ElevenLabs-Keys") || "";
-      const customKeys = customKeysHeader.split(",").map((k) => k.trim()).filter(Boolean);
-      const allKeys = [...new Set([...customKeys, ...serverElevenKeys])];
-
-      let elevenVoices = [];
-      let elevenError = null;
-
-      if (allKeys.length > 0) {
-        for (const apiKey of allKeys) {
-          try {
-            const protocol = "https://";
-            const host = "api.elevenlabs.io";
-            const res = await fetch(`${protocol}${host}/v1/voices`, {
-              headers: { "xi-api-key": apiKey },
-            });
-            if (res.ok) {
-              const data = await res.json();
-              elevenVoices = (data.voices || []).map((v) => ({
-                id: `el:${v.voice_id}`,
-                provider: "elevenlabs",
-                name: v.name,
-                gender: (v.labels?.gender || "").toLowerCase(),
-                description: v.labels?.description || v.labels?.accent || v.category || "صوت رسمي",
-                previewUrl: v.preview_url || "",
-              }));
-              elevenError = null;
-              break;
-            } else {
-              elevenError = `خطأ مفتاح ElevenLabs (${res.status})`;
-            }
-          } catch (e) {
-            elevenError = e.message;
-          }
-        }
-      } else {
-        elevenError = "لم يتم إضافة مفتاح ElevenLabs API";
-      }
-
-      const geminiVoices = [
-        { id: "Charon", provider: "gemini", name: "شارون - Charon", gender: "male", description: "رجل رزين وعميق ووقور" },
-        { id: "Fenrir", provider: "gemini", name: "فنرير - Fenrir", gender: "male", description: "رجل قوي وحماسي وجريء" },
-        { id: "Orus", provider: "gemini", name: "أوروس - Orus", gender: "male", description: "رجل إذاعي متزن وواضح" },
-        { id: "Puck", provider: "gemini", name: "باك - Puck", gender: "male", description: "شاب حيوي وعفوي وسريع" },
-        { id: "Enceladus", provider: "gemini", name: "إنسيلادوس - Enceladus", gender: "male", description: "رجل دافئ وهادئ للسرد" },
-        { id: "Iapetus", provider: "gemini", name: "إيابيتوس - Iapetus", gender: "male", description: "رجل فخم وواضح النطق" },
-        { id: "Kore", provider: "gemini", name: "كوري - Kore", gender: "female", description: "أنثى دافئة ومتزنة وواضحة" },
-        { id: "Aoede", provider: "gemini", name: "أويدي - Aoede", gender: "female", description: "أنثى ناعمة وعاطفية ورقيقة" },
-        { id: "Leda", provider: "gemini", name: "ليدا - Leda", gender: "female", description: "أنثى هادئة وراقية وطبيعية" },
-        { id: "Zephyr", provider: "gemini", name: "زيفير - Zephyr", gender: "female", description: "فتاة شابة مشرقة وحيوية" },
-        { id: "Autonoe", provider: "gemini", name: "أوتونوي - Autonoe", gender: "female", description: "أنثى ناضجة وواثقة" },
-        { id: "Callirrhoe", provider: "gemini", name: "كاليروي - Callirrhoe", gender: "female", description: "أنثى سلسة ومريحة للأذن" },
-      ];
-
-      const hfVoices = [
-        { id: "hf:ar-SA-HamedNeural", provider: "huggingface", name: "حامد (سعودي)", gender: "male", description: "رجل فخم وواضح - السعودية" },
-        { id: "hf:ar-SY-LaithNeural", provider: "huggingface", name: "ليث (سوري)", gender: "male", description: "رجل دافئ وطبيعي - سوريا" },
-        { id: "hf:ar-EG-ShakirNeural", provider: "huggingface", name: "شاكر (مصري)", gender: "male", description: "رجل إذاعي قوي - مصر" },
-        { id: "hf:ar-AE-HamdanNeural", provider: "huggingface", name: "حمدان (إماراتي)", gender: "male", description: "رجل رزين - الإمارات" },
-        { id: "hf:ar-JO-TaimNeural", provider: "huggingface", name: "تيم (أردني)", gender: "male", description: "شاب واضح - الأردن" },
-        { id: "hf:ar-SY-AmanyNeural", provider: "huggingface", name: "أماني (سوري)", gender: "female", description: "أنثى ناعمة وواضحة - سوريا" },
-        { id: "hf:ar-SA-ZariyahNeural", provider: "huggingface", name: "زارية (سعودي)", gender: "female", description: "أنثى رسمية وراقية - السعودية" },
-        { id: "hf:ar-EG-SalmaNeural", provider: "huggingface", name: "سلمى (مصري)", gender: "female", description: "أنثى حيوية وعفوية - مصر" },
-        { id: "hf:ar-AE-FatimaNeural", provider: "huggingface", name: "فاطمة (إماراتي)", gender: "female", description: "أنثى دافئة - الإمارات" },
-        { id: "hf:ar-LB-LaylaNeural", provider: "huggingface", name: "ليلى (لبناني)", gender: "female", description: "أنثى رقيقة وطبيعية - لبنان" },
       ];
 
       return new Response(
