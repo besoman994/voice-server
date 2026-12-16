@@ -6,12 +6,17 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
     throw new Error("ملف الصوت المراد تحويله فارغ.");
   }
 
+  const cleanMime = (mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
+  const fileExt = extFromMime(cleanMime);
+
   // 1. إذا كان الصوت المستهدف من ElevenLabs (يبدأ بـ el:) -> استخدام Speech-to-Speech الرسمي
   if (targetVoice && targetVoice.startsWith("el:")) {
-    const rawVoiceId = targetVoice.slice(3);
+    const rawVoiceId = targetVoice.slice(3).trim();
     const elevenKeys = env?.ALL_ELEVEN_KEYS || [
       ...(env?.ELEVENLABS_API_KEYS ? env.ELEVENLABS_API_KEYS.split(",") : []),
       env?.ELEVENLABS_API_KEY,
+      env?.ELEVENLABS_API_KEY_2,
+      env?.ELEVENLABS_API_KEY_3,
     ].map((k) => k && k.trim()).filter(Boolean);
 
     if (elevenKeys.length === 0) {
@@ -21,10 +26,12 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
     let lastElevenErr = "فشل تحويل الصوت عبر ElevenLabs";
     for (const apiKey of elevenKeys) {
       try {
-        const protocol = "https://";
-        const host = "api.elevenlabs.io";
         const formData = new FormData();
-        formData.append("audio", new Blob([audioBytes], { type: mimeType || "audio/webm" }), "input.webm");
+        formData.append(
+          "audio",
+          new Blob([audioBytes], { type: cleanMime }),
+          `input.${fileExt}`
+        );
         formData.append("model_id", "eleven_multilingual_sts_v2");
         formData.append("remove_background_noise", "true");
         formData.append(
@@ -36,19 +43,33 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
           })
         );
 
-        const res = await fetch(`${protocol}${host}/v1/speech-to-speech/${rawVoiceId}`, {
-          method: "POST",
-          headers: {
-            "xi-api-key": apiKey,
-            "Accept": "audio/mpeg",
-          },
-          body: formData,
-        });
+        const res = await fetch(
+          `https://api.elevenlabs.io/v1/speech-to-speech/${encodeURIComponent(rawVoiceId)}`,
+          {
+            method: "POST",
+            headers: {
+              "xi-api-key": apiKey,
+              "Accept": "audio/mpeg",
+            },
+            body: formData,
+          }
+        );
 
         if (res.ok) {
           return await res.arrayBuffer();
         }
-        lastElevenErr = `خطأ ElevenLabs Speech-to-Speech (${res.status})`;
+
+        const errText = await res.text().catch(() => "");
+        let errDetail = "";
+        try {
+          const parsed = JSON.parse(errText);
+          errDetail = parsed?.detail?.message || parsed?.detail || parsed?.message || "";
+        } catch (_) {
+          errDetail = errText;
+        }
+        lastElevenErr = errDetail
+          ? `خطأ ElevenLabs Speech-to-Speech (${res.status}): ${errDetail}`
+          : `خطأ ElevenLabs Speech-to-Speech (${res.status})`;
       } catch (e) {
         lastElevenErr = e.message;
       }
@@ -57,7 +78,7 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
   }
 
   // 2. إذا كان الصوت المستهدف من Gemini أو Hugging Face:
-  // تفريغ الصوت بدقة مع وصف النبرة عبر Gemini 2.5 Flash ثم إعادة توليده بالصوت المستهدف
+  // تفريغ الصوت بدقة عبر Gemini 2.5 Flash ثم إعادة توليده بالصوت المستهدف
   const geminiKeys = env?.ALL_GEMINI_KEYS || [
     ...(env?.GEMINI_API_KEYS ? env.GEMINI_API_KEYS.split(",") : []),
     env?.GEMINI_API_KEY,
@@ -69,14 +90,12 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
 
   const audioBase64 = arrayBufferToBase64(audioBytes);
   let transcribedText = "";
-  let detectedTone = styleInstruction || "";
+  const detectedTone = styleInstruction || "";
   let lastGeminiErr = "تعذر تحليل الصوت عبر Gemini";
 
   for (const apiKey of geminiKeys) {
     try {
-      const gProtocol = "https://";
-      const gHost = "https://googleapis.com";
-      const endpoint = `${gProtocol}${gHost}/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
 
       const res = await fetch(endpoint, {
         method: "POST",
@@ -87,7 +106,7 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
               parts: [
                 {
                   inlineData: {
-                    mimeType: mimeType || "audio/webm",
+                    mimeType: cleanMime,
                     data: audioBase64,
                   },
                 },
@@ -123,6 +142,17 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
 
   return await handleTextToSpeech(transcribedText, targetVoice, detectedTone, env);
 }
+
+function extFromMime(mime) {
+  const m = (mime || "").toLowerCase();
+  if (m.includes("wav") || m.includes("wave")) return "wav";
+  if (m.includes("mpeg") || m.includes("mp3")) return "mp3";
+  if (m.includes("mp4") || m.includes("m4a") || m.includes("aac")) return "m4a";
+  if (m.includes("ogg")) return "ogg";
+  if (m.includes("flac")) return "flac";
+  return "webm";
+}
+
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
   const chunkSize = 0x8000;
