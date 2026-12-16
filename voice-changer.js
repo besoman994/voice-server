@@ -1,88 +1,135 @@
 import { handleTextToSpeech } from "./tts.js";
 
-function arrayBufferToBase64(buffer) {
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
-
-function cleanAudioMimeType(rawMime) {
-  if (!rawMime) return "audio/mp4";
-  const baseMime = rawMime.split(";")[0].trim().toLowerCase();
-  if (baseMime.includes("m4a") || baseMime.includes("mp4")) return "audio/mp4";
-  if (baseMime.includes("wav")) return "audio/wav";
-  if (baseMime.includes("webm")) return "audio/webm";
-  if (baseMime.includes("ogg")) return "audio/ogg";
-  return "audio/mp3";
-}
-
-// تحويل الصوت المباشر عبر ElevenLabs Speech-to-Speech مع تدوير المفاتيح
-async function transformViaElevenLabsSTS(audioBytes, mimeType, voiceId, styleInstruction, elevenKeys) {
-  if (!elevenKeys || elevenKeys.length === 0) {
-    throw new Error("NO_ELEVENLABS_KEYS");
+// تحويل الصوت (Speech-to-Speech): ElevenLabs + Gemini 2.5 (مع تدوير GEMINI_API_KEYS)
+export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, styleInstruction, env }) {
+  if (!audioBytes || audioBytes.byteLength === 0) {
+    throw new Error("ملف الصوت المراد تحويله فارغ.");
   }
 
-  let stability = 0.45;
-  let styleValue = 0.30;
-  if (styleInstruction.includes("همس")) {
-    stability = 0.30;
-    styleValue = 0.55;
-  } else if (styleInstruction.includes("حماس")) {
-    stability = 0.35;
-    styleValue = 0.70;
+  // 1. إذا كان الصوت المستهدف من ElevenLabs (يبدأ بـ el:) -> استخدام Speech-to-Speech الرسمي
+  if (targetVoice && targetVoice.startsWith("el:")) {
+    const rawVoiceId = targetVoice.slice(3);
+    const elevenKeys = env?.ALL_ELEVEN_KEYS || [
+      ...(env?.ELEVENLABS_API_KEYS ? env.ELEVENLABS_API_KEYS.split(",") : []),
+      env?.ELEVENLABS_API_KEY,
+    ].map((k) => k && k.trim()).filter(Boolean);
+
+    if (elevenKeys.length === 0) {
+      throw new Error("لم يتم توفير مفتاح ElevenLabs API.");
+    }
+
+    let lastElevenErr = "فشل تحويل الصوت عبر ElevenLabs";
+    for (const apiKey of elevenKeys) {
+      try {
+        const protocol = "https://";
+        const host = "api.elevenlabs.io";
+        const formData = new FormData();
+        formData.append("audio", new Blob([audioBytes], { type: mimeType || "audio/webm" }), "input.webm");
+        formData.append("model_id", "eleven_multilingual_sts_v2");
+        formData.append("remove_background_noise", "true");
+        formData.append(
+          "voice_settings",
+          JSON.stringify({
+            stability: 0.5,
+            similarity_boost: 0.85,
+            use_speaker_boost: true,
+          })
+        );
+
+        const res = await fetch(`${protocol}${host}/v1/speech-to-speech/${rawVoiceId}`, {
+          method: "POST",
+          headers: {
+            "xi-api-key": apiKey,
+            "Accept": "audio/mpeg",
+          },
+          body: formData,
+        });
+
+        if (res.ok) {
+          return await res.arrayBuffer();
+        }
+        lastElevenErr = `خطأ ElevenLabs Speech-to-Speech (${res.status})`;
+      } catch (e) {
+        lastElevenErr = e.message;
+      }
+    }
+    throw new Error(lastElevenErr);
   }
 
-  const safeMime = cleanAudioMimeType(mimeType);
-  const ext = safeMime.includes("wav") ? "wav" : safeMime.includes("webm") ? "webm" : "m4a";
-  let lastError = "فشلت جميع مفاتيح ElevenLabs STS";
+  // 2. إذا كان الصوت المستهدف من Gemini أو Hugging Face:
+  // تفريغ الصوت بدقة مع وصف النبرة عبر Gemini 2.5 Flash ثم إعادة توليده بالصوت المستهدف
+  const geminiKeys = env?.ALL_GEMINI_KEYS || [
+    ...(env?.GEMINI_API_KEYS ? env.GEMINI_API_KEYS.split(",") : []),
+    env?.GEMINI_API_KEY,
+  ].map((k) => k && k.trim()).filter(Boolean);
 
-  for (const apiKey of elevenKeys) {
+  if (geminiKeys.length === 0) {
+    throw new Error("لم يتم ضبط متغير GEMINI_API_KEYS في السيرفر.");
+  }
+
+  const audioBase64 = arrayBufferToBase64(audioBytes);
+  let transcribedText = "";
+  let detectedTone = styleInstruction || "";
+  let lastGeminiErr = "تعذر تحليل الصوت عبر Gemini";
+
+  for (const apiKey of geminiKeys) {
     try {
-      const formData = new FormData();
-      formData.append("audio", new Blob([audioBytes], { type: safeMime }), `input.${ext}`);
-      formData.append("model_id", "eleven_multilingual_sts_v2");
-      formData.append(
-        "voice_settings",
-        JSON.stringify({
-          stability,
-          similarity_boost: 0.85,
-          style: styleValue,
-          use_speaker_boost: true,
-        })
-      );
-
-      const protocol = "https://";
-      const host = "api.elevenlabs.io";
-      const endpoint = `${protocol}${host}/v1/speech-to-speech/${voiceId}`;
+      const gProtocol = "https://";
+      const gHost = "https://googleapis.com";
+      const endpoint = `${gProtocol}${gHost}/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
 
       const res = await fetch(endpoint, {
         method: "POST",
-        headers: {
-          "xi-api-key": apiKey,
-          "Accept": "audio/mpeg",
-        },
-        body: formData,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: mimeType || "audio/webm",
+                    data: audioBase64,
+                  },
+                },
+                {
+                  text: "استمع إلى هذا التسجيل الصوتي واكتب النص المنطوق حرفياً بالضبط بدون أي مقدمات أو شروحات إضافية.",
+                },
+              ],
+            },
+          ],
+        }),
       });
 
-      if (res.ok) {
-        return await res.arrayBuffer();
-      } else {
-        const errText = await res.text();
-        lastError = `ElevenLabs STS (${res.status}): ${errText.slice(0, 120)}`;
-        if (res.status === 401 || res.status === 402 || res.status === 429 || res.status === 400) {
-          continue;
-        }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        lastGeminiErr = errData.error?.message || `خطأ Gemini (${res.status})`;
+        continue;
+      }
+
+      const data = await res.json();
+      const textOut = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (textOut && textOut.trim()) {
+        transcribedText = textOut.trim();
         break;
       }
-    } catch (e) {
-      lastError = e.message;
+    } catch (err) {
+      lastGeminiErr = err.message;
     }
   }
 
-  throw new Error(lastError);
-}
+  if (!transcribedText) {
+    throw new Error(lastGeminiErr);
+  }
 
+  return await handleTextToSpeech(transcribedText, targetVoice, detectedTone, env);
+}
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode.apply(null, chunk);
+  }
+  return btoa(binary);
+}
