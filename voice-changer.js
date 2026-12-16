@@ -1,6 +1,6 @@
 import { handleTextToSpeech } from "./tts.js";
 
-// تحويل الصوت (Speech-to-Speech): ElevenLabs + Gemini 2.5 (مع تدوير GEMINI_API_KEYS)
+// تحويل الصوت (Speech-to-Speech): ElevenLabs + Gemini 3.5 (مع تدوير GEMINI_API_KEYS)
 export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, styleInstruction, env }) {
   if (!audioBytes || audioBytes.byteLength === 0) {
     throw new Error("ملف الصوت المراد تحويله فارغ.");
@@ -78,7 +78,7 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
   }
 
   // 2. إذا كان الصوت المستهدف من Gemini أو Hugging Face:
-  // تفريغ الصوت بدقة عبر Gemini 2.5 Flash ثم إعادة توليده بالصوت المستهدف
+  // تفريغ الصوت بدقة عبر Gemini 3.5 Flash Lite ثم إعادة توليده بالصوت المستهدف
   const geminiKeys = env?.ALL_GEMINI_KEYS || [
     ...(env?.GEMINI_API_KEYS ? env.GEMINI_API_KEYS.split(",") : []),
     env?.GEMINI_API_KEY,
@@ -95,7 +95,7 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
 
   for (const apiKey of geminiKeys) {
     try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`;
 
       const res = await fetch(endpoint, {
         method: "POST",
