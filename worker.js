@@ -15,13 +15,11 @@ export default {
     }
 
     const url = new URL(request.url);
-    const activeGeminiCount = [
+
+    const serverGeminiKeys = [
+      ...(env.GEMINI_API_KEYS ? env.GEMINI_API_KEYS.split(",") : []),
       env.GEMINI_API_KEY,
-      env.GEMINI_API_KEY_2,
-      env.GEMINI_API_KEY_3,
-      env.GEMINI_API_KEY_4,
-      env.GEMINI_API_KEY_5,
-    ].filter(Boolean).length;
+    ].map((k) => k && k.trim()).filter(Boolean);
 
     const serverElevenKeys = [
       ...(env.ELEVENLABS_API_KEYS ? env.ELEVENLABS_API_KEYS.split(",") : []),
@@ -36,7 +34,7 @@ export default {
           status: "online",
           message: "سيرفر الصوت الاحترافي (ElevenLabs + Gemini + Neural) يعمل بنجاح!",
           activeElevenLabsKeys: serverElevenKeys.length,
-          activeGeminiKeys: activeGeminiCount,
+          activeGeminiKeys: serverGeminiKeys.length,
           fallbackReady: Boolean(env.HF_TOKEN),
         }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -125,6 +123,7 @@ export default {
           { id: "hf:ar-AE-FatimaNeural", provider: "huggingface", name: "فاطمة (إماراتي)", gender: "female", description: "Arabic (UAE)" },
         ];
       }
+
       const geminiVoices = [
         { id: "Charon", provider: "gemini", name: "Charon (شارون)", gender: "male", description: "رجل رزين وعميق ووقور" },
         { id: "Fenrir", provider: "gemini", name: "Fenrir (فنرير)", gender: "male", description: "رجل قوي وحماسي وجريء" },
@@ -178,8 +177,13 @@ export default {
       }
 
       try {
+        const previewEnv = {
+          ...env,
+          ALL_ELEVEN_KEYS: serverElevenKeys,
+          ALL_GEMINI_KEYS: serverGeminiKeys,
+        };
         const sampleText = "مرحباً بك في سيلا فويس، هذا نموذج تجريبي لصوتي.";
-        const audioBuffer = await handleTextToSpeech(sampleText, voice, "", env);
+        const audioBuffer = await handleTextToSpeech(sampleText, voice, "", previewEnv);
         const outMime = voice.startsWith("el:") ? "audio/mpeg" : "audio/wav";
         const response = new Response(audioBuffer, {
           status: 200,
@@ -205,6 +209,7 @@ export default {
         const mergedEnv = {
           ...env,
           ALL_ELEVEN_KEYS: [...new Set([...customKeys, ...serverElevenKeys])],
+          ALL_GEMINI_KEYS: [...new Set(serverGeminiKeys)],
         };
 
         const contentType = request.headers.get("content-type") || "";
