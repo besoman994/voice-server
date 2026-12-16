@@ -7,10 +7,12 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
 
   // 1. إذا كان الصوت المختار من ElevenLabs (يبدأ بـ el:)
   if (voiceName && voiceName.startsWith("el:")) {
-    const rawVoiceId = voiceName.slice(3);
+    const rawVoiceId = voiceName.slice(3).trim();
     const elevenKeys = envOrKey?.ALL_ELEVEN_KEYS || [
       ...(envOrKey?.ELEVENLABS_API_KEYS ? envOrKey.ELEVENLABS_API_KEYS.split(",") : []),
       envOrKey?.ELEVENLABS_API_KEY,
+      envOrKey?.ELEVENLABS_API_KEY_2,
+      envOrKey?.ELEVENLABS_API_KEY_3,
     ].map((k) => k && k.trim()).filter(Boolean);
 
     if (elevenKeys.length === 0) {
@@ -20,31 +22,43 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     let lastElevenErr = "فشل التوليد عبر ElevenLabs";
     for (const apiKey of elevenKeys) {
       try {
-        const protocol = "https://";
-        const host = "api.elevenlabs.io";
-        const res = await fetch(`${protocol}${host}/v1/text-to-speech/${rawVoiceId}`, {
-          method: "POST",
-          headers: {
-            "xi-api-key": apiKey,
-            "Content-Type": "application/json",
-            "Accept": "audio/mpeg",
-          },
-          body: JSON.stringify({
-            text: cleanText,
-            model_id: "eleven_multilingual_v2",
-            voice_settings: {
-              stability: 0.5,
-              similarity_boost: 0.8,
-              style: 0.25,
-              use_speaker_boost: true,
+        const res = await fetch(
+          `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(rawVoiceId)}`,
+          {
+            method: "POST",
+            headers: {
+              "xi-api-key": apiKey,
+              "Content-Type": "application/json",
+              "Accept": "audio/mpeg",
             },
-          }),
-        });
+            body: JSON.stringify({
+              text: cleanText,
+              model_id: "eleven_multilingual_v2",
+              voice_settings: {
+                stability: 0.5,
+                similarity_boost: 0.8,
+                style: 0.25,
+                use_speaker_boost: true,
+              },
+            }),
+          }
+        );
 
         if (res.ok) {
           return await res.arrayBuffer();
         }
-        lastElevenErr = `خطأ ElevenLabs (${res.status})`;
+
+        const errText = await res.text().catch(() => "");
+        let errDetail = "";
+        try {
+          const parsed = JSON.parse(errText);
+          errDetail = parsed?.detail?.message || parsed?.detail || parsed?.message || "";
+        } catch (_) {
+          errDetail = errText;
+        }
+        lastElevenErr = errDetail
+          ? `خطأ ElevenLabs (${res.status}): ${errDetail}`
+          : `خطأ ElevenLabs (${res.status})`;
       } catch (e) {
         lastElevenErr = e.message;
       }
@@ -54,7 +68,7 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
 
   // 2. إذا كان الصوت المختار من Hugging Face / Microsoft Neural (يبدأ بـ hf:)
   if (voiceName && voiceName.startsWith("hf:")) {
-    return await generateViaHuggingFaceTTS(cleanText, voiceName.slice(3), envOrKey?.HF_TOKEN);
+    return await generateViaHuggingFaceTTS(cleanText, voiceName.slice(3).trim(), envOrKey?.HF_TOKEN);
   }
 
   // 3. الأصوات الافتراضية: Gemini 2.5 Flash Preview TTS (تدوير تلقائي عبر GEMINI_API_KEYS)
@@ -76,9 +90,7 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
   let lastGeminiError = "فشل التوليد عبر Gemini";
   for (const apiKey of geminiKeys) {
     try {
-      const gProtocol = "https://";
-      const gHost = "https://googleapis.com";
-      const endpoint = `${gProtocol}${gHost}/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(apiKey)}`;
 
       const res = await fetch(endpoint, {
         method: "POST",
@@ -105,9 +117,14 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
       }
 
       const data = await res.json();
-      const inlineAudio = data.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+      const parts = data.candidates?.[0]?.content?.parts || [];
+      const audioPart = parts.find((p) => p?.inlineData?.data);
+      const inlineAudio = audioPart?.inlineData;
+
       if (inlineAudio && inlineAudio.data) {
-        return pcmBase64ToWavBuffer(inlineAudio.data, 24000);
+        const rateMatch = String(inlineAudio.mimeType || "").match(/rate=(\d+)/i);
+        const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+        return pcmBase64ToWavBuffer(inlineAudio.data, sampleRate || 24000);
       }
       lastGeminiError = "لم يُرجع Gemini بيانات صوتية.";
     } catch (err) {
@@ -120,7 +137,7 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
 
 async function generateViaHuggingFaceTTS(text, neuralVoiceId, hfToken) {
   const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
-  const spaceUrl = "https://" + "innoai-" + "edge-tts-text-to-speech." + "hf.space";
+  const spaceUrl = "https://innoai-edge-tts-text-to-speech.hf.space";
 
   const initRes = await fetch(`${spaceUrl}/gradio_api/call/tts_interface`, {
     method: "POST",
@@ -131,15 +148,28 @@ async function generateViaHuggingFaceTTS(text, neuralVoiceId, hfToken) {
   });
 
   if (!initRes.ok) {
-    throw new Error("تعذر الاتصال بسيرفر Hugging Face TTS.");
+    throw new Error(`تعذر الاتصال بسيرفر Hugging Face TTS (${initRes.status}).`);
   }
 
-  const { event_id } = await initRes.json();
+  const initData = await initRes.json().catch(() => ({}));
+  const event_id = initData?.event_id;
+  if (!event_id) {
+    throw new Error("لم يستجب سيرفر Hugging Face TTS برقم جلسة صالح.");
+  }
+
   const resultRes = await fetch(`${spaceUrl}/gradio_api/call/tts_interface/${event_id}`, {
     headers: authHeaders,
   });
 
+  if (!resultRes.ok) {
+    throw new Error(`فشل جلب الصوت من Hugging Face TTS (${resultRes.status}).`);
+  }
+
   const streamText = await resultRes.text();
+  if (streamText.includes("event: error")) {
+    throw new Error("حدث خطأ أثناء معالجة الصوت في سيرفر Hugging Face TTS.");
+  }
+
   for (const line of streamText.split("\n")) {
     if (line.startsWith("data: ")) {
       try {
