@@ -29,36 +29,6 @@ export default {
       env.ELEVENLABS_API_KEY_2,
       env.ELEVENLABS_API_KEY_3,
     ].map((k) => k && k.trim()).filter(Boolean);
-    if (url.pathname === "/api/preview" && request.method === "GET") {
-      const voice = url.searchParams.get("voice") || "Charon";
-      const cache = caches.default;
-      const cacheKey = new Request(url.toString(), request);
-      const cachedResponse = await cache.match(cacheKey);
-      if (cachedResponse) {
-        return cachedResponse;
-      }
-
-      try {
-        const sampleText = "مرحباً بك في سيلا فويس، هذا نموذج تجريبي لصوتي.";
-        const audioBuffer = await handleTextToSpeech(sampleText, voice, "", env);
-        const outMime = voice.startsWith("el:") ? "audio/mpeg" : "audio/wav";
-        const response = new Response(audioBuffer, {
-          status: 200,
-          headers: {
-            ...corsHeaders,
-            "Content-Type": outMime,
-            "Cache-Control": "public, max-age=31536000, immutable",
-          },
-        });
-        await cache.put(cacheKey, response.clone());
-        return response;
-      } catch (err) {
-        return new Response(
-          JSON.stringify({ error: err.message }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-    }
 
     if (url.pathname === "/" || url.pathname === "/status") {
       return new Response(
@@ -112,7 +82,6 @@ export default {
         elevenError = "لم يتم إضافة مفتاح ElevenLabs API";
       }
 
-      // جلب الأصوات الحية مباشرة من سيرفر Hugging Face (Microsoft Neural)
       let hfVoices = [];
       try {
         const hfUrl = "https://" + "innoai-" + "edge-tts-text-to-speech." + "hf.space/config";
@@ -156,8 +125,6 @@ export default {
           { id: "hf:ar-AE-FatimaNeural", provider: "huggingface", name: "فاطمة (إماراتي)", gender: "female", description: "Arabic (UAE)" },
         ];
       }
-
-      // الباقة الرسمية الكاملة لأصوات Gemini 2.5 TTS المعتمدة من Google
       const geminiVoices = [
         { id: "Charon", provider: "gemini", name: "Charon (شارون)", gender: "male", description: "رجل رزين وعميق ووقور" },
         { id: "Fenrir", provider: "gemini", name: "Fenrir (فنرير)", gender: "male", description: "رجل قوي وحماسي وجريء" },
@@ -201,6 +168,36 @@ export default {
       );
     }
 
+    if (url.pathname === "/api/preview" && request.method === "GET") {
+      const voice = url.searchParams.get("voice") || "Charon";
+      const cache = caches.default;
+      const cacheKey = new Request(url.toString(), request);
+      const cachedResponse = await cache.match(cacheKey);
+      if (cachedResponse) {
+        return cachedResponse;
+      }
+
+      try {
+        const sampleText = "مرحباً بك في سيلا فويس، هذا نموذج تجريبي لصوتي.";
+        const audioBuffer = await handleTextToSpeech(sampleText, voice, "", env);
+        const outMime = voice.startsWith("el:") ? "audio/mpeg" : "audio/wav";
+        const response = new Response(audioBuffer, {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            "Content-Type": outMime,
+            "Cache-Control": "public, max-age=31536000, immutable",
+          },
+        });
+        await cache.put(cacheKey, response.clone());
+        return response;
+      } catch (err) {
+        return new Response(
+          JSON.stringify({ error: err.message }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+    }
     if (url.pathname === "/api/voice" && request.method === "POST") {
       try {
         const customKeysHeader = request.headers.get("X-ElevenLabs-Keys") || "";
@@ -215,27 +212,30 @@ export default {
         if (contentType.includes("multipart/form-data")) {
           const formData = await request.formData();
           const audioFile = formData.get("audio");
-          const cloneText = formData.get("text") || "";
           const refAudioFile = formData.get("referenceAudio");
           const targetVoice = formData.get("voice") || "Charon";
           const styleInstruction = formData.get("style") || "";
+          const cloneText = formData.get("text") || "";
 
-          if (!audioFile) {
+          if (!audioFile && !refAudioFile) {
             return new Response(
-              JSON.stringify({ error: "لم يتم إرفاق ملف صوتي" }),
+              JSON.stringify({ error: "يرجى إرفاق ملف صوتي أو عينة مرجعية" }),
               { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
             );
           }
 
-          const audioBytes = await audioFile.arrayBuffer();
+          const audioBytes = audioFile && typeof audioFile.arrayBuffer === "function"
+            ? await audioFile.arrayBuffer()
+            : new ArrayBuffer(0);
 
           if (refAudioFile && typeof refAudioFile.arrayBuffer === "function") {
             const refBytes = await refAudioFile.arrayBuffer();
             const clonedAudio = await handleVoiceClone({
               sourceBytes: audioBytes,
-              sourceMime: audioFile.type || "audio/webm",
+              sourceMime: audioFile?.type || "audio/webm",
               refBytes,
               refMime: refAudioFile.type || "audio/webm",
+              textToSpeak: cloneText,
               env: mergedEnv,
             });
             return new Response(clonedAudio, {
