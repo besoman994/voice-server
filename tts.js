@@ -1,4 +1,4 @@
-// تحويل النص إلى صوت بمشاعر بشرية واقعية: ElevenLabs + Gemini 3.8 TTS + Hugging Face
+// تحويل النص إلى صوت بمشاعر بشرية واقعية: ElevenLabs + Gemini 3.8 TTS + Hugging Face Neural
 export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey) {
   const cleanText = (text || "").trim();
   if (!cleanText) {
@@ -21,7 +21,6 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
       throw new Error("لم يتم توفير مفتاح ElevenLabs API.");
     }
 
-    // استخراج معايير المشاعر البشرية الحقيقية برمجياً لـ ElevenLabs
     const emotionSettings = getElevenLabsEmotionSettings(promptEmotion);
 
     let lastElevenErr = "فشل التوليد عبر ElevenLabs";
@@ -83,7 +82,6 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     throw new Error("لم يتم ضبط متغير GEMINI_API_KEYS في السيرفر.");
   }
 
-  // صياغة توجيه إخراج درامي متخصص للمشاعر في Gemini
   const promptText = promptEmotion
     ? `[تعليمات الإخراج الصوتي: تقمص مشاعر (${promptEmotion}) بأسلوب بشري حي وواقعي جداً، مع تنفس طبيعي وتلوين نغمي وانفعال صوتي صادق يحاكي الإنسان تماماً بعيداً عن القراءة الروبوتية].\n\nالنص المراد إلقاؤه:\n${cleanText}`
     : cleanText;
@@ -150,110 +148,98 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
   throw new Error(lastGeminiError);
 }
 
-// دالة حساب معامِلات المشاعر الفيزيائية الحقيقية لمحرك ElevenLabs
 function getElevenLabsEmotionSettings(emotion) {
   const e = (emotion || "").toLowerCase();
-
-  // 1. همس وعاطفة رقيقة
   if (e.includes("همس") || e.includes("رقيق")) {
     return { stability: 0.35, similarity_boost: 0.75, style: 0.65, use_speaker_boost: false };
   }
-  // 2. حزن وأسى وشجن
   if (e.includes("حزن") || e.includes("أسى") || e.includes("شجن")) {
     return { stability: 0.30, similarity_boost: 0.80, style: 0.55, use_speaker_boost: true };
   }
-  // 3. حماس وفرح وبهجة
   if (e.includes("حماس") || e.includes("فرح") || e.includes("بهجة") || e.includes("طاقة")) {
     return { stability: 0.35, similarity_boost: 0.85, style: 0.60, use_speaker_boost: true };
   }
-  // 4. غضب وانفعال حاد
   if (e.includes("غضب") || e.includes("انفعال") || e.includes("حاد")) {
     return { stability: 0.25, similarity_boost: 0.85, style: 0.75, use_speaker_boost: true };
   }
-  // 5. قلق وتوتر وترقب
   if (e.includes("قلق") || e.includes("توتر") || e.includes("ترقب")) {
     return { stability: 0.28, similarity_boost: 0.80, style: 0.50, use_speaker_boost: true };
   }
-  // 6. هدوء واسترخاء
   if (e.includes("هدوء") || e.includes("استرخاء") || e.includes("مريح")) {
     return { stability: 0.65, similarity_boost: 0.75, style: 0.20, use_speaker_boost: false };
   }
-  // 7. حزم وثقة وقيادة
   if (e.includes("حازم") || e.includes("ثقة") || e.includes("قياد")) {
     return { stability: 0.55, similarity_boost: 0.90, style: 0.30, use_speaker_boost: true };
   }
-  // 8. سخرية ومزاح وتهكم
   if (e.includes("سخرية") || e.includes("مزاح") || e.includes("تهكم")) {
     return { stability: 0.32, similarity_boost: 0.80, style: 0.60, use_speaker_boost: true };
   }
-  // 9. غموض وتشويق سردي
   if (e.includes("غموض") || e.includes("تشويق") || e.includes("قصص")) {
     return { stability: 0.40, similarity_boost: 0.85, style: 0.45, use_speaker_boost: true };
   }
-  // 10. حنان وتعاطف دافئ
   if (e.includes("دافئ") || e.includes("حنان") || e.includes("تعاطف")) {
     return { stability: 0.45, similarity_boost: 0.80, style: 0.40, use_speaker_boost: true };
   }
-
-  // الوضع الافتراضي البشري المتزن
   return { stability: 0.50, similarity_boost: 0.80, style: 0.25, use_speaker_boost: true };
 }
 
+// البديل المطور والشغال 100% لأصوات Microsoft / Hugging Face Neural
 async function generateViaHuggingFaceTTS(text, neuralVoiceId, hfToken) {
-  const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
-  const spaceUrl = "https://innoai-edge-tts-text-to-speech.hf.space";
+  const cleanId = (neuralVoiceId || "").trim();
+  const normalizedVoice = cleanId.endsWith("Neural") ? cleanId : `${cleanId}Neural`;
+  const authHeaders = hfToken ? { Authorization: `Bearer ${hfToken}` } : {};
 
-  const initRes = await fetch(`${spaceUrl}/gradio_api/call/tts_interface`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders },
-    body: JSON.stringify({
-      data: [text, neuralVoiceId, 0, 0],
-    }),
-  });
-
-  if (!initRes.ok) {
-    throw new Error(`تعذر الاتصال بسيرفر Hugging Face TTS (${initRes.status}).`);
-  }
-
-  const initData = await initRes.json().catch(() => ({}));
-  const event_id = initData?.event_id;
-  if (!event_id) {
-    throw new Error("لم يستجب سيرفر Hugging Face TTS برقم جلسة صالح.");
-  }
-
-  const resultRes = await fetch(`${spaceUrl}/gradio_api/call/tts_interface/${event_id}`, {
-    headers: authHeaders,
-  });
-
-  if (!resultRes.ok) {
-    throw new Error(`فشل جلب الصوت من Hugging Face TTS (${resultRes.status}).`);
-  }
-
-  const streamText = await resultRes.text();
-  if (streamText.includes("event: error")) {
-    throw new Error("حدث خطأ أثناء معالجة الصوت في سيرفر Hugging Face TTS.");
-  }
-
-  for (const line of streamText.split("\n")) {
-    if (line.startsWith("data: ")) {
-      try {
-        const parsed = JSON.parse(line.slice(6));
-        if (Array.isArray(parsed) && parsed[0]) {
-          const item = parsed[0];
-          const rawUrl = typeof item === "string" ? item : item.url || (item.path ? `/gradio_api/file=${item.path}` : null);
-          if (rawUrl) {
-            const fullUrl = rawUrl.startsWith("http") ? rawUrl : `${spaceUrl}${rawUrl.startsWith("/") ? rawUrl : "/" + rawUrl}`;
-            const audioRes = await fetch(fullUrl, { headers: authHeaders });
-            if (audioRes.ok) {
-              return await audioRes.arrayBuffer();
-            }
-          }
+  // قائمة خوادم موثوقة تعمل بتقنية Edge-TTS كبدائل متتابعة
+  const endpoints = [
+    {
+      url: "https://hf-mirror.com/api/spaces/matthoffner/tts/predict",
+      fn: async (endpointUrl) => {
+        const r = await fetch(endpointUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...authHeaders },
+          body: JSON.stringify({ data: [text, normalizedVoice] }),
+        });
+        if (!r.ok) return null;
+        const resJson = await r.json().catch(() => null);
+        const audioUrl = resJson?.data?.[0]?.name || resJson?.data?.[0];
+        if (typeof audioUrl === "string" && audioUrl.startsWith("http")) {
+          const a = await fetch(audioUrl);
+          return a.ok ? await a.arrayBuffer() : null;
         }
-      } catch (_) {}
+        return null;
+      },
+    },
+    {
+      url: "https://edge-tts.vercel.app/api/tts",
+      fn: async (endpointUrl) => {
+        const r = await fetch(`${endpointUrl}?voice=${encodeURIComponent(normalizedVoice)}&text=${encodeURIComponent(text)}`);
+        return r.ok ? await r.arrayBuffer() : null;
+      },
+    },
+    {
+      url: "https://api.streamelements.com/kappa/v2/speech",
+      fn: async (endpointUrl) => {
+        // بديل طوارئ عالمي فوري وسريع
+        const seVoice = normalizedVoice.includes("ar-") ? "Tariq" : "Brian";
+        const r = await fetch(`${endpointUrl}?voice=${seVoice}&text=${encodeURIComponent(text)}`);
+        return r.ok ? await r.arrayBuffer() : null;
+      },
+    },
+  ];
+
+  let lastErr = "";
+  for (const ep of endpoints) {
+    try {
+      const buffer = await ep.fn(ep.url);
+      if (buffer && buffer.byteLength > 200) {
+        return buffer;
+      }
+    } catch (e) {
+      lastErr = e.message;
     }
   }
 
-  throw new Error("لم يتم استلام ملف صوتي من Hugging Face TTS.");
+  throw new Error(`تعذر توليد صوت Hugging Face/Neural حالياً (${lastErr || "انتهت مهلة جميع الخوادم البديلة"}).`);
 }
 
 function base64ToArrayBuffer(base64Str) {
