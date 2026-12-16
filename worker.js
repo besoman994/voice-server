@@ -183,6 +183,92 @@ export default {
       );
     }
 
+    // وسيط مجاني لجلب عينات المعاينة الجاهزة لـ ElevenLabs بدون استهلاك رصيد
+    if (url.pathname === "/api/preview-proxy" && request.method === "GET") {
+      const targetRaw = (url.searchParams.get("url") || "").trim();
+      if (!targetRaw) {
+        return new Response(
+          JSON.stringify({ error: "رابط المعاينة مفقود" }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      let targetUrl;
+      try {
+        targetUrl = new URL(targetRaw);
+      } catch (_) {
+        return new Response(
+          JSON.stringify({ error: "رابط المعاينة غير صالح" }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const allowedHosts = [
+        "storage.googleapis.com",
+        "storage.cloud.google.com",
+        "elevenlabs.io",
+      ];
+      const hostAllowed =
+        targetUrl.protocol === "https:" &&
+        allowedHosts.some(
+          (h) => targetUrl.hostname === h || targetUrl.hostname.endsWith(`.${h}`)
+        );
+
+      if (!hostAllowed) {
+        return new Response(
+          JSON.stringify({ error: "نطاق رابط المعاينة غير مسموح به" }),
+          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      let cache = null;
+      let cacheKey = null;
+      try {
+        cache = caches.default;
+        cacheKey = new Request(url.toString(), { method: "GET" });
+        const cached = await cache.match(cacheKey);
+        if (cached) {
+          return cached;
+        }
+      } catch (_) {}
+
+      try {
+        const upstream = await fetch(targetUrl.toString());
+        if (!upstream.ok) {
+          return new Response(
+            JSON.stringify({ error: `تعذر جلب ملف المعاينة (${upstream.status})` }),
+            { status: upstream.status, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        const audioBuf = await upstream.arrayBuffer();
+        const outMime = detectAudioMime(
+          audioBuf,
+          upstream.headers.get("content-type") || "audio/mpeg"
+        );
+
+        const response = new Response(audioBuf, {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            "Content-Type": outMime,
+            "Cache-Control": "public, max-age=31536000, immutable",
+          },
+        });
+        if (cache && cacheKey) {
+          try {
+            await cache.put(cacheKey, response.clone());
+          } catch (_) {}
+        }
+        return response;
+      } catch (err) {
+        return new Response(
+          JSON.stringify({ error: `فشل جلب المعاينة: ${err.message}` }),
+          { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+    }
+
     if (url.pathname === "/api/preview" && request.method === "GET") {
       const voice = url.searchParams.get("voice") || "Charon";
       let cache = null;
