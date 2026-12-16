@@ -30,7 +30,135 @@ export default {
       env.ELEVENLABS_API_KEY_3,
     ].map((k) => k && k.trim()).filter(Boolean);
 
-    if (url.pathname === "/" || url.pathname === "/status") {
+        if (url.pathname === "/api/voices" && request.method === "GET") {
+      const customKeysHeader = request.headers.get("X-ElevenLabs-Keys") || "";
+      const customKeys = customKeysHeader.split(",").map((k) => k.trim()).filter(Boolean);
+      const allKeys = [...new Set([...customKeys, ...serverElevenKeys])];
+
+      let elevenVoices = [];
+      let elevenError = null;
+
+      if (allKeys.length > 0) {
+        for (const apiKey of allKeys) {
+          try {
+            const protocol = "https://";
+            const host = "api.elevenlabs.io";
+            const res = await fetch(`${protocol}${host}/v1/voices`, {
+              headers: { "xi-api-key": apiKey },
+            });
+            if (res.ok) {
+              const data = await res.json();
+              elevenVoices = (data.voices || []).map((v) => ({
+                id: `el:${v.voice_id}`,
+                provider: "elevenlabs",
+                name: v.name,
+                gender: (v.labels?.gender || "").toLowerCase(),
+                description: v.labels?.description || v.labels?.accent || v.category || "صوت رسمي",
+                previewUrl: v.preview_url || "",
+              }));
+              elevenError = null;
+              break;
+            } else {
+              elevenError = `خطأ مفتاح ElevenLabs (${res.status})`;
+            }
+          } catch (e) {
+            elevenError = e.message;
+          }
+        }
+      } else {
+        elevenError = "لم يتم إضافة مفتاح ElevenLabs API";
+      }
+
+      // جلب الأصوات الحية مباشرة من سيرفر Hugging Face (Microsoft Neural)
+      let hfVoices = [];
+      try {
+        const hfUrl = "https://" + "innoai-" + "edge-tts-text-to-speech." + "hf.space/config";
+        const hfHeaders = env.HF_TOKEN ? { "Authorization": `Bearer ${env.HF_TOKEN}` } : {};
+        const cfgRes = await fetch(hfUrl, { headers: hfHeaders });
+        if (cfgRes.ok) {
+          const cfg = await cfgRes.json();
+          const comp = (cfg.components || []).find(
+            (c) => Array.isArray(c.props?.choices) && c.props.choices.some((ch) => String(ch).includes("Neural"))
+          );
+          if (comp) {
+            const femaleNames = ["Amany", "Zariyah", "Salma", "Fatima", "Layla", "Noura", "Sana", "Rana", "Amina", "Heba", "Iman", "Reem", "Mouna", "Samira", "Emma", "Jenny", "Aria", "Ava"];
+            hfVoices = comp.props.choices
+              .map((choice) => {
+                const raw = Array.isArray(choice) ? choice[0] : String(choice);
+                const shortId = raw.split(" - ")[0].trim();
+                const desc = raw.includes(" - ") ? raw.split(" - ")[1].trim() : shortId;
+                const isFemale = femaleNames.some((fn) => shortId.includes(fn));
+                return {
+                  id: `hf:${shortId}`,
+                  provider: "huggingface",
+                  name: shortId.replace("Neural", ""),
+                  gender: isFemale ? "female" : "male",
+                  description: desc,
+                };
+              })
+              .filter((v) => v.id.startsWith("hf:ar-") || v.id.startsWith("hf:en-US-"));
+          }
+        }
+      } catch (_) {}
+
+      if (hfVoices.length === 0) {
+        hfVoices = [
+          { id: "hf:ar-SA-HamedNeural", provider: "huggingface", name: "حامد (سعودي)", gender: "male", description: "Arabic (Saudi Arabia)" },
+          { id: "hf:ar-SY-LaithNeural", provider: "huggingface", name: "ليث (سوري)", gender: "male", description: "Arabic (Syria)" },
+          { id: "hf:ar-EG-ShakirNeural", provider: "huggingface", name: "شاكر (مصري)", gender: "male", description: "Arabic (Egypt)" },
+          { id: "hf:ar-AE-HamdanNeural", provider: "huggingface", name: "حمدان (إماراتي)", gender: "male", description: "Arabic (UAE)" },
+          { id: "hf:ar-SY-AmanyNeural", provider: "huggingface", name: "أماني (سوري)", gender: "female", description: "Arabic (Syria)" },
+          { id: "hf:ar-SA-ZariyahNeural", provider: "huggingface", name: "زارية (سعودي)", gender: "female", description: "Arabic (Saudi Arabia)" },
+          { id: "hf:ar-EG-SalmaNeural", provider: "huggingface", name: "سلمى (مصري)", gender: "female", description: "Arabic (Egypt)" },
+          { id: "hf:ar-AE-FatimaNeural", provider: "huggingface", name: "فاطمة (إماراتي)", gender: "female", description: "Arabic (UAE)" },
+        ];
+      }
+
+      // الباقة الرسمية الكاملة لأصوات Gemini 2.5 TTS المعتمدة من Google
+      const geminiVoices = [
+        { id: "Charon", provider: "gemini", name: "Charon (شارون)", gender: "male", description: "رجل رزين وعميق ووقور" },
+        { id: "Fenrir", provider: "gemini", name: "Fenrir (فنرير)", gender: "male", description: "رجل قوي وحماسي وجريء" },
+        { id: "Orus", provider: "gemini", name: "Orus (أوروس)", gender: "male", description: "رجل إذاعي متزن وواضح" },
+        { id: "Puck", provider: "gemini", name: "Puck (باك)", gender: "male", description: "شاب حيوي وعفوي وسريع" },
+        { id: "Enceladus", provider: "gemini", name: "Enceladus (إنسيلادوس)", gender: "male", description: "رجل دافئ وهادئ للسرد" },
+        { id: "Iapetus", provider: "gemini", name: "Iapetus (إيابيتوس)", gender: "male", description: "رجل فخم وواضح النطق" },
+        { id: "Alnilam", provider: "gemini", name: "Alnilam (النظام)", gender: "male", description: "رجل حازم وواثق" },
+        { id: "Algenib", provider: "gemini", name: "Algenib (الجنب)", gender: "male", description: "رجل عميق الرنين" },
+        { id: "Algieba", provider: "gemini", name: "Algieba (الجبهة)", gender: "male", description: "رجل سلس ومريح" },
+        { id: "Achird", provider: "gemini", name: "Achird (أشيرد)", gender: "male", description: "شاب ودود وطبيعي" },
+        { id: "Rasalgethi", provider: "gemini", name: "Rasalgethi (رأس الجاثي)", gender: "male", description: "رجل إخباري وثائقي" },
+        { id: "Sadaltager", provider: "gemini", name: "Sadaltager (سعد التاجر)", gender: "male", description: "رجل معرفي وهادئ" },
+        { id: "Schedar", provider: "gemini", name: "Schedar (الصدر)", gender: "male", description: "رجل متوازن وواضح" },
+        { id: "Umbriel", provider: "gemini", name: "Umbriel (أومبريل)", gender: "male", description: "رجل هادئ ومسترخٍ" },
+        { id: "Zubenelgenubi", provider: "gemini", name: "Zubenelgenubi (الزبانى)", gender: "male", description: "رجل عفوي وطبيعي" },
+        { id: "Kore", provider: "gemini", name: "Kore (كوري)", gender: "female", description: "أنثى دافئة ومتزنة وواضحة" },
+        { id: "Aoede", provider: "gemini", name: "Aoede (أويدي)", gender: "female", description: "أنثى ناعمة وعاطفية ورقيقة" },
+        { id: "Leda", provider: "gemini", name: "Leda (ليدا)", gender: "female", description: "أنثى هادئة وراقية وطبيعية" },
+        { id: "Zephyr", provider: "gemini", name: "Zephyr (زيفير)", gender: "female", description: "فتاة شابة مشرقة وحيوية" },
+        { id: "Autonoe", provider: "gemini", name: "Autonoe (أوتونوي)", gender: "female", description: "أنثى ناضجة وواثقة" },
+        { id: "Callirrhoe", provider: "gemini", name: "Callirrhoe (كاليروي)", gender: "female", description: "أنثى سلسة ومريحة للأذن" },
+        { id: "Despina", provider: "gemini", name: "Despina (ديسبينا)", gender: "female", description: "أنثى ناعمة وانسيابية" },
+        { id: "Erinome", provider: "gemini", name: "Erinome (إرينومي)", gender: "female", description: "أنثى واضحة النطق" },
+        { id: "Gacrux", provider: "gemini", name: "Gacrux (جاكروكس)", gender: "female", description: "أنثى ناضجة ورصينة" },
+        { id: "Laomedeia", provider: "gemini", name: "Laomedeia (لاوميديا)", gender: "female", description: "فتاة مرحة وحيوية" },
+        { id: "Pulcherrima", provider: "gemini", name: "Pulcherrima (بولكيريما)", gender: "female", description: "أنثى معبرة وحماسية" },
+        { id: "Sadachbia", provider: "gemini", name: "Sadachbia (سعد الأخبية)", gender: "female", description: "أنثى حيوية وطبيعية" },
+        { id: "Sulafat", provider: "gemini", name: "Sulafat (السلحفاة)", gender: "female", description: "أنثى دافئة وحنونة" },
+        { id: "Vindemiatrix", provider: "gemini", name: "Vindemiatrix (العواء)", gender: "female", description: "أنثى لطيفة وهادئة" },
+      ];
+
+      return new Response(
+        JSON.stringify({
+          elevenlabs: elevenVoices,
+          elevenError,
+          gemini: geminiVoices,
+          huggingface: hfVoices,
+        }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+
       return new Response(
         JSON.stringify({
           status: "online",
