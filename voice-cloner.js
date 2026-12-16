@@ -3,14 +3,12 @@ export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refM
   const elevenKeys = env?.ALL_ELEVEN_KEYS || [];
   const hfToken = env?.HF_TOKEN || null;
 
-  // 1. المحاولة الأولى: استنساخ فوري رسمي عبر ElevenLabs (إذا كان المفتاح يدعم ميزة Cloning)
   for (const apiKey of elevenKeys) {
     let createdVoiceId = null;
     try {
       const protocol = "https://";
       const host = "api.elevenlabs.io";
 
-      // أ) رفع العينة الصوتية لاستخراج البصمة الحقيقية
       const addForm = new FormData();
       addForm.append("name", `SyllaClone_${Date.now()}`);
       addForm.append("description", "Temporary instant voice clone");
@@ -28,13 +26,12 @@ export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refM
       });
 
       if (!addRes.ok) {
-        continue; // الباقة المجانية في ElevenLabs لا تدعم /v1/voices/add، انتقل للمفتاح التالي أو البديل الحقيقي
+        continue;
       }
 
       const addData = await addRes.json();
       createdVoiceId = addData.voice_id;
 
-      // ب) توليد الصوت بالبصمة المستنسخة (إما من نص مكتوب أو تحويل تسجيل صوتي Speech-to-Speech)
       if (textToSpeak && textToSpeak.trim()) {
         const ttsRes = await fetch(`${protocol}${host}/v1/text-to-speech/${createdVoiceId}`, {
           method: "POST",
@@ -80,10 +77,11 @@ export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refM
       }
     } catch (_) {
     } finally {
-      // ج) حذف البصمة المؤقتة فوراً لتفريغ مساحة حسابك
       if (createdVoiceId) {
         try {
-          await fetch(`https://elevenlabs.io{createdVoiceId}`, {
+          const delProtocol = "https://";
+          const delHost = "api.elevenlabs.io";
+          await fetch(`${delProtocol}${delHost}/v1/voices/${createdVoiceId}`, {
             method: "DELETE",
             headers: { "xi-api-key": apiKey },
           });
@@ -91,8 +89,6 @@ export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refM
       }
     }
   }
-
-  // 2. المحاولة الثانية: استنساخ Zero-Shot حقيقي مجاني عبر Hugging Face (Chatterbox / F5-TTS)
   const finalText = (textToSpeak || "").trim();
   if (!finalText) {
     throw new Error("لاستنساخ الصوت مجاناً بدون باقة ElevenLabs مدفوعة، يرجى كتابة النص المراد نطقه بالصوت المستنسخ.");
@@ -105,7 +101,6 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, textToSpeak, hfTok
   const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
   const spaceUrl = "https://" + "resembleai-" + "chatterbox." + "hf.space";
 
-  // رفع ملف العينة الصوتية إلى سبيس الاستنساخ
   const uploadForm = new FormData();
   uploadForm.append("files", new Blob([refBytes], { type: refMime || "audio/wav" }), "ref_voice.wav");
 
@@ -125,7 +120,6 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, textToSpeak, hfTok
     throw new Error("تعذر رفع العينة الصوتية لسيرفر الاستنساخ.");
   }
 
-  // استدعاء توليد الصوت المستنسخ من البصمة الصوتية المرفوعة
   const initRes = await fetch(`${spaceUrl}/gradio_api/call/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders },
@@ -133,10 +127,10 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, textToSpeak, hfTok
       data: [
         textToSpeak,
         { path: serverFilePath, meta: { _type: "gradio.FileData" } },
-        0.5, // exaggeration
-        0.8, // temperature
-        0,   // seed
-        0.5, // cfg_weight
+        0.5,
+        0.8,
+        0,
+        0.5,
       ],
     }),
   });
