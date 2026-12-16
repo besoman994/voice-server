@@ -43,7 +43,7 @@ export default {
       return new Response(
         JSON.stringify({
           status: "online",
-          message: "سيرفر الصوت الاحترافي (ElevenLabs + Gemini + Neural) يعمل بنجاح!",
+          message: "سيرفر الصوت الاحترافي والتعبيري (ElevenLabs + Gemini + Bark + CosyVoice) يعمل بنجاح!",
           activeElevenLabsKeys: serverElevenKeys.length,
           activeGeminiKeys: serverGeminiKeys.length,
           activeHuggingFaceKeys: serverHfKeys.length,
@@ -98,10 +98,28 @@ export default {
         elevenError = "لم يتم إضافة مفتاح ElevenLabs API";
       }
 
+      // 1. عائلة أصوات Bark التعبيرية (ضحك، همس، شهقة، تنفس)
+      const barkVoices = [
+        { id: "bark:v2/ar_speaker_1", provider: "bark", name: "Bark Sami", gender: "male", description: "تعبيري بشري (يدعم الضحك والهمس)" },
+        { id: "bark:v2/ar_speaker_2", provider: "bark", name: "Bark Zaid", gender: "male", description: "تعبيري بشري حيوي متفاعل" },
+        { id: "bark:v2/ar_speaker_3", provider: "bark", name: "Bark Maya", gender: "female", description: "تعبيري بشري (يدعم الضحك والهمس)" },
+        { id: "bark:v2/ar_speaker_4", provider: "bark", name: "Bark Salma", gender: "female", description: "تعبيري بشري دافئ وعفوي" },
+        { id: "bark:v2/en_speaker_6", provider: "bark", name: "Bark Oliver", gender: "male", description: "English Expressive Human" },
+        { id: "bark:v2/en_speaker_9", provider: "bark", name: "Bark Emma", gender: "female", description: "English Expressive Human" },
+      ];
+
+      // 2. عائلة أصوات CosyVoice 2 / F5-TTS العاطفية المتقدمة
+      const expressiveAiVoices = [
+        { id: "cosy:ar_natural_male", provider: "cosyvoice", name: "Cosy Tareq", gender: "male", description: "عاطفي بشري متدفق بنبرات واقعية" },
+        { id: "cosy:ar_natural_female", provider: "cosyvoice", name: "Cosy Layla", gender: "female", description: "عاطفي بشري رقيق وطبيعي" },
+        { id: "f5:ar_expressive_1", provider: "f5tts", name: "F5 Rayan", gender: "male", description: "سريع الانفعال والتفاعل العاطفي" },
+        { id: "f5:ar_expressive_2", provider: "f5tts", name: "F5 Noor", gender: "female", description: "انفعال صوتي متزن ومؤثر" },
+      ];
+
       let hfVoices = [];
       try {
         const hfUrl = "https://innoai-edge-tts-text-to-speech.hf.space/config";
-        const hfHeaders = serverHfKeys[0] ? { "Authorization": `Bearer ${serverHfKeys[0]}` } : {};
+        const hfHeaders = serverHfKeys[0] ? { Authorization: `Bearer ${serverHfKeys[0]}` } : {};
         const cfgRes = await fetch(hfUrl, { headers: hfHeaders });
         if (cfgRes.ok) {
           const cfg = await cfgRes.json();
@@ -183,6 +201,8 @@ export default {
         JSON.stringify({
           elevenlabs: elevenVoices,
           elevenError,
+          bark: barkVoices,
+          expressive: expressiveAiVoices,
           gemini: geminiVoices,
           huggingface: hfVoices,
         }),
@@ -276,15 +296,17 @@ export default {
       }
     }
 
-    // المعاينات: أصوات Gemini من المجلد الثابت، وأصوات Hugging Face تتولد مجاناً
+    // المعاينات
     if (url.pathname === "/api/preview" && request.method === "GET") {
       const voice = (url.searchParams.get("voice") || "").trim();
-      if (voice && !voice.startsWith("el:") && !voice.startsWith("hf:")) {
+      if (voice && !voice.startsWith("el:") && !voice.startsWith("hf:") && !voice.startsWith("bark:") && !voice.startsWith("cosy:") && !voice.startsWith("f5:")) {
         return Response.redirect(`${url.origin}/previews/${encodeURIComponent(voice)}.wav`, 302);
       }
-      if (voice && voice.startsWith("hf:")) {
+      if (voice && (voice.startsWith("hf:") || voice.startsWith("bark:") || voice.startsWith("cosy:") || voice.startsWith("f5:"))) {
         try {
-          const sampleText = "مرحباً، هذا نموذج تجريبي لصوتي.";
+          const sampleText = voice.startsWith("bark:")
+            ? "مرحباً! [laughs] هذا نموذج لصوتي التعبيري البشري."
+            : "مرحباً، هذا نموذج تجريبي لصوتي.";
           const audioBuffer = await handleTextToSpeech(sampleText, voice, "", env);
           return new Response(audioBuffer, {
             status: 200,
@@ -331,7 +353,7 @@ export default {
 قواعد التشكيل الإلزامية:
 1. سكّن أواخر الكلمات (استخدم السكون أو اترك الحرف الأخير بدون حركة إعرابية) تماماً كما ينطقها المتحدث الطبيعي في الحياة اليومية والبودكاست، وتجنب تنوين النصب والرفع الفصيح إلا في الكلمات التي تُنطق منوّنة في الكلام اليومي (مثل: جداً، فعلاً، طبعاً، دائماً).
 2. ضع الحركات والشدّات على أوائل وأواسط الكلمات فقط حيثما يلزم لمنع اللبس وضمان نطق الكلمة بلكنة طبيعية صحيحة (مثل التمييز بين كَتَبَ وكُتُب).
-3. أضف علامات الترقيم المناسبة (، . ؟ ! ...) لضبط وقفات التنفس ونبرة الصوت.
+3. أضف علامات الترقيم المناسبة (، . ؟ ! ...) لضبط وقفات التنفس ونبرة الصوت، ولا تحذف أي علامات تعبيرية مثل [laughs] أو [whispers].
 4. أعد النص المشكّل فقط بدون أي مقدمات أو شروحات أو علامات تنصيص.`;
 
         let lastErr = "تعذر تشكيل النص";
@@ -435,7 +457,7 @@ export default {
 
           const outMime = detectAudioMime(
             outAudio,
-            targetVoice.startsWith("el:") || targetVoice.startsWith("hf:") ? "audio/mpeg" : "audio/wav"
+            targetVoice.startsWith("el:") || targetVoice.startsWith("hf:") || targetVoice.startsWith("bark:") || targetVoice.startsWith("cosy:") || targetVoice.startsWith("f5:") ? "audio/mpeg" : "audio/wav"
           );
           return new Response(outAudio, {
             status: 200,
@@ -451,7 +473,7 @@ export default {
         const audioBuffer = await handleTextToSpeech(textToSpeak, voiceName, stylePrompt, mergedEnv);
         const outMime = detectAudioMime(
           audioBuffer,
-          voiceName.startsWith("el:") || voiceName.startsWith("hf:") ? "audio/mpeg" : "audio/wav"
+          voiceName.startsWith("el:") || voiceName.startsWith("hf:") || voiceName.startsWith("bark:") || voiceName.startsWith("cosy:") || voiceName.startsWith("f5:") ? "audio/mpeg" : "audio/wav"
         );
 
         return new Response(audioBuffer, {
