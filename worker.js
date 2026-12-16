@@ -269,52 +269,16 @@ export default {
       }
     }
 
+    // إغلاق التوليد المباشر في /api/preview لتوفير رصيد المفاتيح بالكامل
     if (url.pathname === "/api/preview" && request.method === "GET") {
-      const voice = url.searchParams.get("voice") || "Charon";
-      let cache = null;
-      let cacheKey = null;
-
-      try {
-        cache = caches.default;
-        cacheKey = new Request(url.toString(), { method: "GET" });
-        const cachedResponse = await cache.match(cacheKey);
-        if (cachedResponse) {
-          return cachedResponse;
-        }
-      } catch (_) {}
-
-      try {
-        const previewEnv = {
-          ...env,
-          ALL_ELEVEN_KEYS: [...new Set([...customElevenKeys, ...serverElevenKeys])],
-          ALL_GEMINI_KEYS: [...new Set(serverGeminiKeys)],
-        };
-        const sampleText = "مرحباً بك في سيلا فويس، هذا نموذج تجريبي لصوتي.";
-        const audioBuffer = await handleTextToSpeech(sampleText, voice, "", previewEnv);
-        const outMime = detectAudioMime(
-          audioBuffer,
-          voice.startsWith("el:") || voice.startsWith("hf:") ? "audio/mpeg" : "audio/wav"
-        );
-        const response = new Response(audioBuffer, {
-          status: 200,
-          headers: {
-            ...corsHeaders,
-            "Content-Type": outMime,
-            "Cache-Control": "public, max-age=31536000, immutable",
-          },
-        });
-        if (cache && cacheKey) {
-          try {
-            await cache.put(cacheKey, response.clone());
-          } catch (_) {}
-        }
-        return response;
-      } catch (err) {
-        return new Response(
-          JSON.stringify({ error: err.message }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
+      const voice = (url.searchParams.get("voice") || "").trim();
+      if (voice && !voice.startsWith("el:") && !voice.startsWith("hf:")) {
+        return Response.redirect(`${url.origin}/previews/${encodeURIComponent(voice)}.wav`, 302);
       }
+      return new Response(
+        JSON.stringify({ error: "تم إيقاف التوليد المباشر للمعاينة لتوفير رصيد المفاتيح." }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
     }
 
     if (url.pathname === "/api/diacritize" && request.method === "POST") {
