@@ -276,11 +276,30 @@ export default {
       }
     }
 
-    // إغلاق التوليد المباشر في /api/preview لتوفير رصيد المفاتيح بالكامل
+    // المعاينات: أصوات Gemini من المجلد الثابت، وأصوات Hugging Face تتولد مجاناً
     if (url.pathname === "/api/preview" && request.method === "GET") {
       const voice = (url.searchParams.get("voice") || "").trim();
       if (voice && !voice.startsWith("el:") && !voice.startsWith("hf:")) {
         return Response.redirect(`${url.origin}/previews/${encodeURIComponent(voice)}.wav`, 302);
+      }
+      if (voice && voice.startsWith("hf:")) {
+        try {
+          const sampleText = "مرحباً، هذا نموذج تجريبي لصوتي.";
+          const audioBuffer = await handleTextToSpeech(sampleText, voice, "", env);
+          return new Response(audioBuffer, {
+            status: 200,
+            headers: {
+              ...corsHeaders,
+              "Content-Type": "audio/mpeg",
+              "Cache-Control": "public, max-age=31536000, immutable",
+            },
+          });
+        } catch (err) {
+          return new Response(
+            JSON.stringify({ error: err.message }),
+            { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
       }
       return new Response(
         JSON.stringify({ error: "تم إيقاف التوليد المباشر للمعاينة لتوفير رصيد المفاتيح." }),
@@ -454,19 +473,15 @@ export default {
 function detectAudioMime(buffer, fallback = "audio/mpeg") {
   if (!buffer || buffer.byteLength < 4) return fallback;
   const bytes = new Uint8Array(buffer, 0, Math.min(12, buffer.byteLength));
-  // RIFF -> WAV
   if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) {
     return "audio/wav";
   }
-  // OggS -> OGG
   if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) {
     return "audio/ogg";
   }
-  // fLaC -> FLAC
   if (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) {
     return "audio/flac";
   }
-  // ID3 or MPEG sync -> MP3
   if (
     (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
     (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)
