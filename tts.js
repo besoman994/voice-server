@@ -1,4 +1,4 @@
-// تحويل النص إلى صوت: ElevenLabs + Gemini 2.5 TTS (مع تدوير GEMINI_API_KEYS) + Hugging Face Neural
+// تحويل النص إلى صوت: ElevenLabs + Gemini 3.8 TTS (مع تدوير GEMINI_API_KEYS) + Hugging Face Neural
 export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey) {
   const cleanText = (text || "").trim();
   if (!cleanText) {
@@ -71,7 +71,7 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     return await generateViaHuggingFaceTTS(cleanText, voiceName.slice(3).trim(), envOrKey?.HF_TOKEN);
   }
 
-  // 3. الأصوات الافتراضية: Gemini 2.5 Flash Preview TTS (تدوير تلقائي عبر GEMINI_API_KEYS)
+  // 3. الأصوات الافتراضية: Gemini 3.8 Flash TTS (تدوير تلقائي عبر GEMINI_API_KEYS)
   const geminiKeys = typeof envOrKey === "string"
     ? [envOrKey]
     : (envOrKey?.ALL_GEMINI_KEYS || [
@@ -90,7 +90,7 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
   let lastGeminiError = "فشل التوليد عبر Gemini";
   for (const apiKey of geminiKeys) {
     try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent?key=${encodeURIComponent(apiKey)}`;
 
       const res = await fetch(endpoint, {
         method: "POST",
@@ -122,9 +122,23 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
       const inlineAudio = audioPart?.inlineData;
 
       if (inlineAudio && inlineAudio.data) {
+        const rawBuf = base64ToArrayBuffer(inlineAudio.data);
+        const header = new Uint8Array(rawBuf, 0, Math.min(4, rawBuf.byteLength));
+        const isAlreadyWav =
+          String(inlineAudio.mimeType || "").toLowerCase().includes("wav") ||
+          (header.length >= 4 &&
+            header[0] === 0x52 &&
+            header[1] === 0x49 &&
+            header[2] === 0x46 &&
+            header[3] === 0x46);
+
+        if (isAlreadyWav) {
+          return rawBuf;
+        }
+
         const rateMatch = String(inlineAudio.mimeType || "").match(/rate=(\d+)/i);
         const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
-        return pcmBase64ToWavBuffer(inlineAudio.data, sampleRate || 24000);
+        return pcmBufferToWavBuffer(rawBuf, sampleRate || 24000);
       }
       lastGeminiError = "لم يُرجع Gemini بيانات صوتية.";
     } catch (err) {
@@ -192,9 +206,18 @@ async function generateViaHuggingFaceTTS(text, neuralVoiceId, hfToken) {
   throw new Error("لم يتم استلام ملف صوتي من Hugging Face TTS.");
 }
 
-function pcmBase64ToWavBuffer(base64Pcm, sampleRate = 24000) {
-  const binaryStr = atob(base64Pcm);
-  const pcmLen = binaryStr.length;
+function base64ToArrayBuffer(base64Str) {
+  const binaryStr = atob(base64Str);
+  const len = binaryStr.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binaryStr.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+function pcmBufferToWavBuffer(pcmBuffer, sampleRate = 24000) {
+  const pcmLen = pcmBuffer.byteLength;
   const wavBuffer = new ArrayBuffer(44 + pcmLen);
   const view = new DataView(wavBuffer);
 
@@ -218,10 +241,6 @@ function pcmBase64ToWavBuffer(base64Pcm, sampleRate = 24000) {
   writeStr(36, "data");
   view.setUint32(40, pcmLen, true);
 
-  const bytes = new Uint8Array(wavBuffer, 44);
-  for (let i = 0; i < pcmLen; i++) {
-    bytes[i] = binaryStr.charCodeAt(i);
-  }
-
+  new Uint8Array(wavBuffer, 44).set(new Uint8Array(pcmBuffer));
   return wavBuffer;
 }
