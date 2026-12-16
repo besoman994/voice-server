@@ -42,45 +42,82 @@ export default {
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
+
     if (url.pathname === "/api/voices" && request.method === "GET") {
       const customKeysHeader = request.headers.get("X-ElevenLabs-Keys") || "";
       const customKeys = customKeysHeader.split(",").map((k) => k.trim()).filter(Boolean);
       const allKeys = [...new Set([...customKeys, ...serverElevenKeys])];
 
-      if (allKeys.length === 0) {
-        return new Response(
-          JSON.stringify({ error: "لا يوجد مفتاح ElevenLabs API", voices: [] }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
+      let elevenVoices = [];
+      let elevenError = null;
+
+      if (allKeys.length > 0) {
+        for (const apiKey of allKeys) {
+          try {
+            const protocol = "https://";
+            const host = "api.elevenlabs.io";
+            const res = await fetch(`${protocol}${host}/v1/voices`, {
+              headers: { "xi-api-key": apiKey },
+            });
+            if (res.ok) {
+              const data = await res.json();
+              elevenVoices = (data.voices || []).map((v) => ({
+                id: `el:${v.voice_id}`,
+                provider: "elevenlabs",
+                name: v.name,
+                gender: (v.labels?.gender || "").toLowerCase(),
+                description: v.labels?.description || v.labels?.accent || v.category || "صوت رسمي",
+                previewUrl: v.preview_url || "",
+              }));
+              elevenError = null;
+              break;
+            } else {
+              elevenError = `خطأ مفتاح ElevenLabs (${res.status})`;
+            }
+          } catch (e) {
+            elevenError = e.message;
+          }
+        }
+      } else {
+        elevenError = "لم يتم إضافة مفتاح ElevenLabs API";
       }
 
-      for (const apiKey of allKeys) {
-        try {
-          const protocol = "https://";
-          const host = "api.elevenlabs.io";
-          const res = await fetch(`${protocol}${host}/v1/voices`, {
-            headers: { "xi-api-key": apiKey },
-          });
-          if (res.ok) {
-            const data = await res.json();
-            const formatted = (data.voices || []).map((v) => ({
-              id: `el:${v.voice_id}`,
-              name: v.name,
-              gender: v.labels?.gender || "",
-              accent: v.labels?.accent || "",
-              description: v.labels?.description || v.category || "",
-              previewUrl: v.preview_url || "",
-            }));
-            return new Response(JSON.stringify({ voices: formatted }), {
-              headers: { ...corsHeaders, "Content-Type": "application/json" },
-            });
-          }
-        } catch (_) {}
-      }
+      const geminiVoices = [
+        { id: "Charon", provider: "gemini", name: "شارون - Charon", gender: "male", description: "رجل رزين وعميق ووقور" },
+        { id: "Fenrir", provider: "gemini", name: "فنرير - Fenrir", gender: "male", description: "رجل قوي وحماسي وجريء" },
+        { id: "Orus", provider: "gemini", name: "أوروس - Orus", gender: "male", description: "رجل إذاعي متزن وواضح" },
+        { id: "Puck", provider: "gemini", name: "باك - Puck", gender: "male", description: "شاب حيوي وعفوي وسريع" },
+        { id: "Enceladus", provider: "gemini", name: "إنسيلادوس - Enceladus", gender: "male", description: "رجل دافئ وهادئ للسرد" },
+        { id: "Iapetus", provider: "gemini", name: "إيابيتوس - Iapetus", gender: "male", description: "رجل فخم وواضح النطق" },
+        { id: "Kore", provider: "gemini", name: "كوري - Kore", gender: "female", description: "أنثى دافئة ومتزنة وواضحة" },
+        { id: "Aoede", provider: "gemini", name: "أويدي - Aoede", gender: "female", description: "أنثى ناعمة وعاطفية ورقيقة" },
+        { id: "Leda", provider: "gemini", name: "ليدا - Leda", gender: "female", description: "أنثى هادئة وراقية وطبيعية" },
+        { id: "Zephyr", provider: "gemini", name: "زيفير - Zephyr", gender: "female", description: "فتاة شابة مشرقة وحيوية" },
+        { id: "Autonoe", provider: "gemini", name: "أوتونوي - Autonoe", gender: "female", description: "أنثى ناضجة وواثقة" },
+        { id: "Callirrhoe", provider: "gemini", name: "كاليروي - Callirrhoe", gender: "female", description: "أنثى سلسة ومريحة للأذن" },
+      ];
+
+      const hfVoices = [
+        { id: "hf:ar-SA-HamedNeural", provider: "huggingface", name: "حامد (سعودي)", gender: "male", description: "رجل فخم وواضح - السعودية" },
+        { id: "hf:ar-SY-LaithNeural", provider: "huggingface", name: "ليث (سوري)", gender: "male", description: "رجل دافئ وطبيعي - سوريا" },
+        { id: "hf:ar-EG-ShakirNeural", provider: "huggingface", name: "شاكر (مصري)", gender: "male", description: "رجل إذاعي قوي - مصر" },
+        { id: "hf:ar-AE-HamdanNeural", provider: "huggingface", name: "حمدان (إماراتي)", gender: "male", description: "رجل رزين - الإمارات" },
+        { id: "hf:ar-JO-TaimNeural", provider: "huggingface", name: "تيم (أردني)", gender: "male", description: "شاب واضح - الأردن" },
+        { id: "hf:ar-SY-AmanyNeural", provider: "huggingface", name: "أماني (سوري)", gender: "female", description: "أنثى ناعمة وواضحة - سوريا" },
+        { id: "hf:ar-SA-ZariyahNeural", provider: "huggingface", name: "زارية (سعودي)", gender: "female", description: "أنثى رسمية وراقية - السعودية" },
+        { id: "hf:ar-EG-SalmaNeural", provider: "huggingface", name: "سلمى (مصري)", gender: "female", description: "أنثى حيوية وعفوية - مصر" },
+        { id: "hf:ar-AE-FatimaNeural", provider: "huggingface", name: "فاطمة (إماراتي)", gender: "female", description: "أنثى دافئة - الإمارات" },
+        { id: "hf:ar-LB-LaylaNeural", provider: "huggingface", name: "ليلى (لبناني)", gender: "female", description: "أنثى رقيقة وطبيعية - لبنان" },
+      ];
 
       return new Response(
-        JSON.stringify({ error: "فشل جلب الأصوات من ElevenLabs، تحقق من صلاحية المفتاح", voices: [] }),
-        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        JSON.stringify({
+          elevenlabs: elevenVoices,
+          elevenError,
+          gemini: geminiVoices,
+          huggingface: hfVoices,
+        }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
@@ -99,7 +136,7 @@ export default {
           const formData = await request.formData();
           const audioFile = formData.get("audio");
           const refAudioFile = formData.get("referenceAudio");
-          const targetVoice = formData.get("voice") || "el:21m00Tcm4TlvDq8ikWAM";
+          const targetVoice = formData.get("voice") || "Charon";
           const styleInstruction = formData.get("style") || "";
 
           if (!audioFile) {
@@ -113,16 +150,16 @@ export default {
 
           if (refAudioFile && typeof refAudioFile.arrayBuffer === "function") {
             const refBytes = await refAudioFile.arrayBuffer();
-            const clonedWav = await handleVoiceClone({
+            const clonedAudio = await handleVoiceClone({
               sourceBytes: audioBytes,
               sourceMime: audioFile.type || "audio/webm",
               refBytes,
               refMime: refAudioFile.type || "audio/webm",
               env: mergedEnv,
             });
-            return new Response(clonedWav, {
+            return new Response(clonedAudio, {
               status: 200,
-              headers: { ...corsHeaders, "Content-Type": "audio/wav" },
+              headers: { ...corsHeaders, "Content-Type": "audio/mpeg" },
             });
           }
 
@@ -143,7 +180,7 @@ export default {
 
         const body = await request.json();
         const textToSpeak = body.text || (body.payload && body.payload.inputs) || "مرحباً بك";
-        const voiceName = body.voice || "el:21m00Tcm4TlvDq8ikWAM";
+        const voiceName = body.voice || "Charon";
         const stylePrompt = body.style || "";
 
         const audioBuffer = await handleTextToSpeech(textToSpeak, voiceName, stylePrompt, mergedEnv);
