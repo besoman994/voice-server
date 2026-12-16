@@ -202,6 +202,80 @@ export default {
         );
       }
     }
+        if (url.pathname === "/api/diacritize" && request.method === "POST") {
+      try {
+        const body = await request.json();
+        const rawText = (body.text || "").trim();
+        const dialect = body.dialect || "طبيعي محكي";
+
+        if (!rawText) {
+          return new Response(
+            JSON.stringify({ error: "النص فارغ" }),
+            { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        if (serverGeminiKeys.length === 0) {
+          return new Response(
+            JSON.stringify({ error: "لم يتم ضبط مفاتيح Gemini في السيرفر" }),
+            { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        const systemInstruction = `أنت خبير لغوي ومخرج صوتي متخصص في تحويل النصوص العربية لتُقرأ بأسلوب (${dialect}) طبيعي وواقعي بعيداً عن الفصحى المتكلفة.
+قواعد التشكيل الإلزامية:
+1. سكّن أواخر الكلمات (استخدم السكون أو اترك الحرف الأخير بدون حركة إعرابية) تماماً كما ينطقها المتحدث الطبيعي في الحياة اليومية والبودكاست، وتجنب تنوين النصب والرفع الفصيح إلا في الكلمات التي تُنطق منوّنة في الكلام اليومي (مثل: جداً، فعلاً، طبعاً، دائماً).
+2. ضع الحركات والشدّات على أوائل وأواسط الكلمات فقط حيثما يلزم لمنع اللبس وضمان نطق الكلمة بلكنة طبيعية صحيحة (مثل التمييز بين كَتَبَ وكُتُب).
+3. أضف علامات الترقيم المناسبة (، . ؟ ! ...) لضبط وقفات التنفس ونبرة الصوت.
+4. أعد النص المشكّل فقط بدون أي مقدمات أو شروحات أو علامات تنصيص.`;
+
+        let lastErr = "تعذر تشكيل النص";
+        for (const apiKey of serverGeminiKeys) {
+          try {
+            const gProtocol = "https://";
+            const gHost = "https://googleapis.com";
+            const endpoint = `${gProtocol}${gHost}/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+
+            const res = await fetch(endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: `${systemInstruction}\n\nالنص:\n${rawText}` }] }],
+                generationConfig: { temperature: 0.2 },
+              }),
+            });
+
+            if (!res.ok) {
+              lastErr = `خطأ Gemini (${res.status})`;
+              continue;
+            }
+
+            const data = await res.json();
+            const formattedText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (formattedText && formattedText.trim()) {
+              return new Response(
+                JSON.stringify({ text: formattedText.trim() }),
+                { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+              );
+            }
+          } catch (e) {
+            lastErr = e.message;
+          }
+        }
+
+        return new Response(
+          JSON.stringify({ error: lastErr }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      } catch (err) {
+        return new Response(
+          JSON.stringify({ error: err.message }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+    }
+
+
     if (url.pathname === "/api/voice" && request.method === "POST") {
       try {
         const customKeysHeader = request.headers.get("X-ElevenLabs-Keys") || "";
