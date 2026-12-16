@@ -7,7 +7,7 @@ export default {
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-ElevenLabs-Keys",
     };
 
     if (request.method === "OPTIONS") {
@@ -15,7 +15,7 @@ export default {
     }
 
     const url = new URL(request.url);
-    const activeKeysCount = [
+    const activeGeminiCount = [
       env.GEMINI_API_KEY,
       env.GEMINI_API_KEY_2,
       env.GEMINI_API_KEY_3,
@@ -23,12 +23,20 @@ export default {
       env.GEMINI_API_KEY_5,
     ].filter(Boolean).length;
 
+    const serverElevenKeys = [
+      ...(env.ELEVENLABS_API_KEYS ? env.ELEVENLABS_API_KEYS.split(",") : []),
+      env.ELEVENLABS_API_KEY,
+      env.ELEVENLABS_API_KEY_2,
+      env.ELEVENLABS_API_KEY_3,
+    ].map((k) => k && k.trim()).filter(Boolean);
+
     if (url.pathname === "/" || url.pathname === "/status") {
       return new Response(
         JSON.stringify({
           status: "online",
-          message: "سيرفر الصوت الاحترافي (3 وحدات مستقلة) يعمل بنجاح!",
-          activeGeminiKeys: activeKeysCount,
+          message: "سيرفر الصوت الاحترافي (ElevenLabs + Gemini + Neural) يعمل بنجاح!",
+          activeElevenLabsKeys: serverElevenKeys.length,
+          activeGeminiKeys: activeGeminiCount,
           fallbackReady: Boolean(env.HF_TOKEN),
         }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -37,13 +45,20 @@ export default {
 
     if (url.pathname === "/api/voice" && request.method === "POST") {
       try {
+        const customKeysHeader = request.headers.get("X-ElevenLabs-Keys") || "";
+        const customKeys = customKeysHeader.split(",").map((k) => k.trim()).filter(Boolean);
+        const mergedEnv = {
+          ...env,
+          ALL_ELEVEN_KEYS: [...new Set([...customKeys, ...serverElevenKeys])],
+        };
+
         const contentType = request.headers.get("content-type") || "";
 
         if (contentType.includes("multipart/form-data")) {
           const formData = await request.formData();
           const audioFile = formData.get("audio");
           const refAudioFile = formData.get("referenceAudio");
-          const targetVoice = formData.get("voice") || "Aoede";
+          const targetVoice = formData.get("voice") || "el:21m00Tcm4TlvDq8ikWAM";
           const styleInstruction = formData.get("style") || "";
 
           if (!audioFile) {
@@ -55,7 +70,6 @@ export default {
 
           const audioBytes = await audioFile.arrayBuffer();
 
-          // 1. إذا وُجدت عينة مرجعية -> توجيه مباشر إلى ملف الاستنساخ المستقل voice-cloner.js
           if (refAudioFile && typeof refAudioFile.arrayBuffer === "function") {
             const refBytes = await refAudioFile.arrayBuffer();
             const clonedWav = await handleVoiceClone({
@@ -63,7 +77,7 @@ export default {
               sourceMime: audioFile.type || "audio/webm",
               refBytes,
               refMime: refAudioFile.type || "audio/webm",
-              env,
+              env: mergedEnv,
             });
             return new Response(clonedWav, {
               status: 200,
@@ -71,32 +85,32 @@ export default {
             });
           }
 
-          // 2. بدون عينة مرجعية -> توجيه مباشر إلى ملف تغيير الصوت voice-changer.js
-          const outWav = await handleVoiceTransform({
+          const outAudio = await handleVoiceTransform({
             audioBytes,
             mimeType: audioFile.type || "audio/webm",
             targetVoice,
             styleInstruction,
-            env,
+            env: mergedEnv,
           });
 
-          return new Response(outWav, {
+          const outMime = targetVoice.startsWith("el:") ? "audio/mpeg" : "audio/wav";
+          return new Response(outAudio, {
             status: 200,
-            headers: { ...corsHeaders, "Content-Type": "audio/wav" },
+            headers: { ...corsHeaders, "Content-Type": outMime },
           });
         }
 
-        // 3. طلب نصي -> توجيه مباشر إلى ملف النص إلى كلام tts.js
         const body = await request.json();
         const textToSpeak = body.text || (body.payload && body.payload.inputs) || "مرحباً بك";
-        const voiceName = body.voice || "Charon";
+        const voiceName = body.voice || "el:21m00Tcm4TlvDq8ikWAM";
         const stylePrompt = body.style || "";
 
-        const wavBuffer = await handleTextToSpeech(textToSpeak, voiceName, stylePrompt, env);
+        const audioBuffer = await handleTextToSpeech(textToSpeak, voiceName, stylePrompt, mergedEnv);
+        const outMime = voiceName.startsWith("el:") ? "audio/mpeg" : "audio/wav";
 
-        return new Response(wavBuffer, {
+        return new Response(audioBuffer, {
           status: 200,
-          headers: { ...corsHeaders, "Content-Type": "audio/wav" },
+          headers: { ...corsHeaders, "Content-Type": outMime },
         });
       } catch (err) {
         return new Response(
