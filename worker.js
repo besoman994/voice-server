@@ -29,6 +29,36 @@ export default {
       env.ELEVENLABS_API_KEY_2,
       env.ELEVENLABS_API_KEY_3,
     ].map((k) => k && k.trim()).filter(Boolean);
+    if (url.pathname === "/api/preview" && request.method === "GET") {
+      const voice = url.searchParams.get("voice") || "Charon";
+      const cache = caches.default;
+      const cacheKey = new Request(url.toString(), request);
+      const cachedResponse = await cache.match(cacheKey);
+      if (cachedResponse) {
+        return cachedResponse;
+      }
+
+      try {
+        const sampleText = "مرحباً بك في سيلا فويس، هذا نموذج تجريبي لصوتي.";
+        const audioBuffer = await handleTextToSpeech(sampleText, voice, "", env);
+        const outMime = voice.startsWith("el:") ? "audio/mpeg" : "audio/wav";
+        const response = new Response(audioBuffer, {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            "Content-Type": outMime,
+            "Cache-Control": "public, max-age=31536000, immutable",
+          },
+        });
+        await cache.put(cacheKey, response.clone());
+        return response;
+      } catch (err) {
+        return new Response(
+          JSON.stringify({ error: err.message }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+    }
 
     if (url.pathname === "/" || url.pathname === "/status") {
       return new Response(
