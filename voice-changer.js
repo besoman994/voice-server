@@ -20,96 +20,69 @@ function cleanAudioMimeType(rawMime) {
   return "audio/mp3";
 }
 
-export async function handleVoiceTransform({
-  audioBytes,
-  mimeType,
-  targetVoice = "Kore",
-  styleInstruction = "",
-  env,
-}) {
-  const keys = [
-    env?.GEMINI_API_KEY,
-    env?.GEMINI_API_KEY_2,
-    env?.GEMINI_API_KEY_3,
-    env?.GEMINI_API_KEY_4,
-    env?.GEMINI_API_KEY_5,
-  ].filter(Boolean);
-
-  if (keys.length === 0) {
-    throw new Error("لا يوجد أي مفتاح GEMINI_API_KEY في إعدادات Cloudflare");
+// تحويل الصوت المباشر عبر ElevenLabs Speech-to-Speech مع تدوير المفاتيح
+async function transformViaElevenLabsSTS(audioBytes, mimeType, voiceId, styleInstruction, elevenKeys) {
+  if (!elevenKeys || elevenKeys.length === 0) {
+    throw new Error("NO_ELEVENLABS_KEYS");
   }
 
-  // توجيه أصوات Hugging Face إلى أقرب صوت بشري واضح وغير همّاس في Gemini
-  let finalVoice = targetVoice;
-  if (targetVoice && targetVoice.startsWith("hf:")) {
-    const isFemale =
-      targetVoice.includes("Amany") ||
-      targetVoice.includes("Salma") ||
-      targetVoice.includes("Zariyah") ||
-      targetVoice.includes("Emma");
-    finalVoice = isFemale ? "Kore" : "Charon";
+  let stability = 0.45;
+  let styleValue = 0.30;
+  if (styleInstruction.includes("همس")) {
+    stability = 0.30;
+    styleValue = 0.55;
+  } else if (styleInstruction.includes("حماس")) {
+    stability = 0.35;
+    styleValue = 0.70;
   }
 
-  const userAudioB64 = arrayBufferToBase64(audioBytes);
   const safeMime = cleanAudioMimeType(mimeType);
+  const ext = safeMime.includes("wav") ? "wav" : safeMime.includes("webm") ? "webm" : "m4a";
+  let lastError = "فشلت جميع مفاتيح ElevenLabs STS";
 
-  const parts = [
-    {
-      inlineData: {
-        mimeType: safeMime,
-        data: userAudioB64,
-      },
-    },
-    {
-      text: `استمع للتسجيل الصوتي بدقة وأعد النتيجة بصيغة JSON فقط بهذا الشكل:
-{"spoken_text": "اكتب الكلام المنطوق بالضبط وبنفس اللهجة دون تقطيع أو تغيير", "detected_tone": "صف سرعة المتحدث ونبرته مثل: نطق متصل وسريع وواضح جداً، أو نبرة حماسية قوية، أو حديث طبيعي متدفق"}`,
-    },
-  ];
+  for (const apiKey of elevenKeys) {
+    try {
+      const formData = new FormData();
+      formData.append("audio", new Blob([audioBytes], { type: safeMime }), `input.${ext}`);
+      formData.append("model_id", "eleven_multilingual_sts_v2");
+      formData.append(
+        "voice_settings",
+        JSON.stringify({
+          stability,
+          similarity_boost: 0.85,
+          style: styleValue,
+          use_speaker_boost: true,
+        })
+      );
 
-  let rawJson = "{}";
-  let lastErr = "تعذر تحليل الصوت";
+      const protocol = "https://";
+      const host = "api.elevenlabs.io";
+      const endpoint = `${protocol}${host}/v1/speech-to-speech/${voiceId}`;
 
-  for (const apiKey of keys) {
-    const p1 = "https://";
-    const p2 = "generativelanguage." + "googleapis.com";
-    const p3 = "/v1beta/models/gemini-3.5-flash-lite:generateContent?key=";
-    const analyzeEndpoint = p1 + p2 + p3 + apiKey;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "xi-api-key": apiKey,
+          "Accept": "audio/mpeg",
+        },
+        body: formData,
+      });
 
-    const analysisRes = await fetch(analyzeEndpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts }],
-        generationConfig: { responseMimeType: "application/json" },
-      }),
-    });
-
-    if (analysisRes.ok) {
-      const analysisData = await analysisRes.json();
-      rawJson = analysisData?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-      lastErr = null;
-      break;
-    } else {
-      lastErr = await analysisRes.text();
-      if (analysisRes.status !== 429) break;
+      if (res.ok) {
+        return await res.arrayBuffer();
+      } else {
+        const errText = await res.text();
+        lastError = `ElevenLabs STS (${res.status}): ${errText.slice(0, 120)}`;
+        if (res.status === 401 || res.status === 402 || res.status === 429 || res.status === 400) {
+          continue;
+        }
+        break;
+      }
+    } catch (e) {
+      lastError = e.message;
     }
   }
 
-  if (lastErr) {
-    throw new Error(`فشل تحليل الصوت: ${lastErr}`);
-  }
-
-  let parsed = { spoken_text: "مرحباً بك", detected_tone: "نطق متصل وواضح وطبيعي" };
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch (_) {
-    parsed.spoken_text = rawJson;
-  }
-
-  const cleanText = parsed.spoken_text || "مرحباً بك";
-  const finalStyle = styleInstruction
-    ? styleInstruction
-    : `${parsed.detected_tone}، بصوت واضح متصل وسلس بدون همس أو تبطيء`;
-
-  return await handleTextToSpeech(cleanText, finalVoice, finalStyle, env);
+  throw new Error(lastError);
 }
+
