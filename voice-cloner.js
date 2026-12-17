@@ -1,4 +1,4 @@
-import { adaptReactionsForElevenLabs } from "./tts.js";
+import { adaptReactionsForElevenLabs, getElevenLabsEmotionSettings } from "./tts.js";
 
 // استنساخ الصوت الفعلي عبر ElevenLabs Instant Voice Cloning + بديل Zero-Shot حقيقي مجاني
 export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refMime, textToSpeak, env }) {
@@ -67,10 +67,8 @@ export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refM
               text: adaptReactionsForElevenLabs(textToSpeak),
               model_id: "eleven_multilingual_v2",
               voice_settings: {
-                stability: 0.45,
+                ...getElevenLabsEmotionSettings("", textToSpeak),
                 similarity_boost: 0.92,
-                style: 0.30,
-                use_speaker_boost: true,
               },
             }),
           }
