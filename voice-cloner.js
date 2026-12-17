@@ -141,7 +141,7 @@ async function discoverGradioEndpoint(spaceUrl, authHeaders) {
     if (!named || typeof named !== "object") return null;
 
     const entries = Object.entries(named);
-    const match = entries.find(([, def]) => {
+    const isTtsEndpoint = ([, def]) => {
       const params = Array.isArray(def?.parameters) ? def.parameters : [];
       const hasFile = params.some((p) =>
         /audio|file|blob/i.test(String(p?.component || p?.type?.type || p?.parameter_name || ""))
@@ -150,7 +150,13 @@ async function discoverGradioEndpoint(spaceUrl, authHeaders) {
         /text|str/i.test(String(p?.component || p?.type?.type || p?.parameter_name || ""))
       );
       return hasFile && hasText;
-    }) || entries[0];
+    };
+
+    // الأولوية للدالة التي اسمها يدل على التوليد وليس تغيير اللغة أو الأمثلة
+    const match =
+      entries.find(([name, def]) => /generate|tts|synth|infer|predict/i.test(name) && isTtsEndpoint([name, def])) ||
+      entries.find(isTtsEndpoint) ||
+      entries[0];
 
     if (!match) return null;
     return {
@@ -228,7 +234,7 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpea
       const name = String(p?.parameter_name || p?.label || "").toLowerCase();
       const type = String(p?.type?.type || "").toLowerCase();
 
-      if (!audioSet && (comp.includes("audio") || comp.includes("file") || name.includes("audio") || name.includes("ref"))) {
+      if (!audioSet && (comp.includes("audio") || comp.includes("file") || name.includes("audio") || name.includes("ref") || name.includes("prompt"))) {
         audioSet = true;
         return fileDataObj;
       }
@@ -236,12 +242,17 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpea
         langSet = true;
         return pickLanguageOption(p, isArabic);
       }
-      if (!textSet && (comp.includes("text") || type === "string" || name.includes("text"))) {
+      if (!textSet && (comp.includes("text") || comp.includes("textbox") || type === "string" || name.includes("text"))) {
         textSet = true;
         return textToSpeak;
       }
       return p?.parameter_has_default ? p.parameter_default : null;
     });
+
+    if (!textSet || !audioSet) {
+      const paramNames = discovered.parameters.map((p) => `${p?.parameter_name || p?.label}(${p?.component})`).join(", ");
+      throw new Error(`تعذر مطابقة مدخلات الاستنساخ على الدالة (${apiName}): [${paramNames}]`);
+    }
   } else {
     payloadData = [textToSpeak, isArabic ? "ar" : "en", fileDataObj, 0.5, 0.8, 0, 0.5];
   }
