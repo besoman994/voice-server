@@ -128,6 +128,7 @@ export default {
         { id: "Sadachbia", provider: "gemini", name: "Sadachbia", gender: "female", description: "أنثى حيوية وطبيعية" },
         { id: "Sulafat", provider: "gemini", name: "Sulafat", gender: "female", description: "أنثى دافئة وحنونة" },
         { id: "Vindemiatrix", provider: "gemini", name: "Vindemiatrix", gender: "female", description: "أنثى لطيفة وهادئة" },
+      { id: "Achernar", provider: "gemini", name: "Achernar", gender: "female", description: "أنثى ناعمة وهادئة" },
       ];
 
       return new Response(
