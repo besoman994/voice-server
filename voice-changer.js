@@ -89,13 +89,14 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
   }
 
   const audioBase64 = arrayBufferToBase64(audioBytes);
+  const textModel = env?.GEMINI_TEXT_MODEL || "gemini-2.5-flash-lite";
   let transcribedText = "";
   const detectedTone = styleInstruction || "";
   let lastGeminiErr = "تعذر تحليل الصوت عبر Gemini";
 
   for (const apiKey of geminiKeys) {
     try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${textModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
       const res = await fetch(endpoint, {
         method: "POST",
