@@ -67,14 +67,17 @@ export default {
             });
             if (res.ok) {
               const data = await res.json();
-              elevenVoices = (data.voices || []).map((v) => ({
-                id: `el:${v.voice_id}`,
-                provider: "elevenlabs",
-                name: v.name,
-                gender: (v.labels?.gender || "").toLowerCase(),
-                description: v.labels?.description || v.labels?.accent || v.category || "صوت رسمي",
-                previewUrl: v.preview_url || "",
-              }));
+              // تصفية الأصوات المجانية المدمجة الرسمية فقط (premade)
+              elevenVoices = (data.voices || [])
+                .filter((v) => v.category === "premade")
+                .map((v) => ({
+                  id: `el:${v.voice_id}`,
+                  provider: "elevenlabs",
+                  name: v.name,
+                  gender: (v.labels?.gender || "").toLowerCase(),
+                  description: v.labels?.description || v.labels?.accent || "صوت مجاني مدمج",
+                  previewUrl: v.preview_url || "",
+                }));
               elevenError = null;
               break;
             } else {
