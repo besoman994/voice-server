@@ -1,3 +1,5 @@
+import { edgeTtsSynthesize } from "./edge-tts.js";
+
 // تحويل النص إلى صوت بتعبيرات بشرية حقيقية (ضحكات، همسات، تنهدات):
 // Bark + CosyVoice/F5 + ElevenLabs + Gemini 3.8 + Hugging Face
 export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey) {
@@ -289,61 +291,22 @@ function getElevenLabsEmotionSettings(emotion, text) {
   return { stability: 0.45, similarity_boost: 0.80, style: 0.35, use_speaker_boost: true };
 }
 
-// محرك Edge-TTS البديل
-async function generateViaHuggingFaceTTS(text, neuralVoiceId, hfToken) {
+// أصوات Microsoft Neural: اتصال مباشر بخدمة Edge للقراءة الصوتية (بدون وسطاء أو مفاتيح)
+async function generateViaHuggingFaceTTS(text, neuralVoiceId, _hfToken) {
   const cleanId = (neuralVoiceId || "").trim();
-  const normalizedVoice = cleanId.endsWith("Neural") ? cleanId : `${cleanId}Neural`;
-  const authHeaders = hfToken ? { Authorization: `Bearer ${hfToken}` } : {};
+  const voice = cleanId.endsWith("Neural") ? cleanId : `${cleanId}Neural`;
 
-  const endpoints = [
-    {
-      url: "https://hf-mirror.com/api/spaces/matthoffner/tts/predict",
-      fn: async (endpointUrl) => {
-        const r = await fetch(endpointUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeaders },
-          body: JSON.stringify({ data: [text, normalizedVoice] }),
-        });
-        if (!r.ok) return null;
-        const resJson = await r.json().catch(() => null);
-        const audioUrl = resJson?.data?.[0]?.name || resJson?.data?.[0];
-        if (typeof audioUrl === "string" && audioUrl.startsWith("http")) {
-          const a = await fetch(audioUrl);
-          return a.ok ? await a.arrayBuffer() : null;
-        }
-        return null;
-      },
-    },
-    {
-      url: "https://edge-tts.vercel.app/api/tts",
-      fn: async (endpointUrl) => {
-        const r = await fetch(`${endpointUrl}?voice=${encodeURIComponent(normalizedVoice)}&text=${encodeURIComponent(text)}`);
-        return r.ok ? await r.arrayBuffer() : null;
-      },
-    },
-    {
-      url: "https://api.streamelements.com/kappa/v2/speech",
-      fn: async (endpointUrl) => {
-        const seVoice = normalizedVoice.includes("ar-") ? "Tariq" : "Brian";
-        const r = await fetch(`${endpointUrl}?voice=${seVoice}&text=${encodeURIComponent(text)}`);
-        return r.ok ? await r.arrayBuffer() : null;
-      },
-    },
-  ];
+  // رموز المشاعر مثل [laughs] لا تفهمها أصوات Neural فنحولها لوقفة قصيرة
+  const spoken = text
+    .replace(/\[(laughs?|whispers?|sighs?|gasp|hesitation|cries?|breath)\]/gi, " ... ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 
-  let lastErr = "";
-  for (const ep of endpoints) {
-    try {
-      const buffer = await ep.fn(ep.url);
-      if (buffer && buffer.byteLength > 200) {
-        return buffer;
-      }
-    } catch (e) {
-      lastErr = e.message;
-    }
+  try {
+    return await edgeTtsSynthesize(spoken || text, voice);
+  } catch (e) {
+    throw new Error(`تعذر توليد صوت Microsoft Neural حالياً (${e.message}).`);
   }
-
-  throw new Error(`تعذر توليد صوت Hugging Face/Neural حالياً (${lastErr || "انتهت مهلة الخوادم البديلة"}).`);
 }
 
 function base64ToArrayBuffer(base64Str) {
