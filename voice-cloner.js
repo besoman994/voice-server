@@ -132,6 +132,37 @@ export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refM
   return await cloneViaHuggingFaceZeroShot(refBytes, cleanRefMime, refExt, finalText, hfToken);
 }
 
+async function discoverGradioEndpoint(spaceUrl, authHeaders) {
+  try {
+    const infoRes = await fetch(`${spaceUrl}/gradio_api/info`, { headers: authHeaders });
+    if (!infoRes.ok) return null;
+    const info = await infoRes.json().catch(() => null);
+    const named = info?.named_endpoints;
+    if (!named || typeof named !== "object") return null;
+
+    const entries = Object.entries(named);
+    // نبحث عن الدالة التي تستقبل نصاً وملفاً صوتياً
+    const match = entries.find(([, def]) => {
+      const params = Array.isArray(def?.parameters) ? def.parameters : [];
+      const hasFile = params.some((p) =>
+        /audio|file|blob/i.test(String(p?.component || p?.type?.type || p?.parameter_name || ""))
+      );
+      const hasText = params.some((p) =>
+        /text|str/i.test(String(p?.component || p?.type?.type || p?.parameter_name || ""))
+      );
+      return hasFile && hasText;
+    }) || entries[0];
+
+    if (!match) return null;
+    return {
+      apiName: match[0].replace(/^\//, ""),
+      parameters: Array.isArray(match[1]?.parameters) ? match[1].parameters : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpeak, hfToken) {
   const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
   const spaceUrl = "https://resembleai-chatterbox.hf.space";
@@ -161,24 +192,44 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpea
     throw new Error("تعذر رفع العينة الصوتية لسيرفر الاستنساخ.");
   }
 
-  const initRes = await fetch(`${spaceUrl}/gradio_api/call/generate`, {
+  const fileDataObj = {
+    path: serverFilePath,
+    orig_name: fileName,
+    mime_type: refMime,
+    meta: { _type: "gradio.FileData" },
+  };
+
+  // اكتشاف اسم الدالة والمدخلات تلقائياً من السيرفر
+  const discovered = await discoverGradioEndpoint(spaceUrl, authHeaders);
+  const apiName = discovered?.apiName || "generate_tts_audio";
+  let payloadData;
+
+  if (discovered && discovered.parameters.length > 0) {
+    let textSet = false;
+    let audioSet = false;
+    payloadData = discovered.parameters.map((p) => {
+      const comp = String(p?.component || "").toLowerCase();
+      const name = String(p?.parameter_name || p?.label || "").toLowerCase();
+      const type = String(p?.type?.type || "").toLowerCase();
+
+      if (!audioSet && (comp.includes("audio") || comp.includes("file") || name.includes("audio") || name.includes("ref"))) {
+        audioSet = true;
+        return fileDataObj;
+      }
+      if (!textSet && (comp.includes("text") || type === "string" || name.includes("text"))) {
+        textSet = true;
+        return textToSpeak;
+      }
+      return p?.parameter_has_default ? p.parameter_default : null;
+    });
+  } else {
+    payloadData = [textToSpeak, fileDataObj, 0.5, 0.8, 0, 0.5];
+  }
+
+  const initRes = await fetch(`${spaceUrl}/gradio_api/call/${apiName}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders },
-    body: JSON.stringify({
-      data: [
-        textToSpeak,
-        {
-          path: serverFilePath,
-          orig_name: fileName,
-          mime_type: refMime,
-          meta: { _type: "gradio.FileData" },
-        },
-        0.5,
-        0.8,
-        0,
-        0.5,
-      ],
-    }),
+    body: JSON.stringify({ data: payloadData }),
   });
 
   if (!initRes.ok) {
@@ -194,7 +245,7 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpea
     throw new Error("لم يستجب سيرفر الاستنساخ المجاني برقم جلسة صالح.");
   }
 
-  const resultRes = await fetch(`${spaceUrl}/gradio_api/call/generate/${event_id}`, {
+  const resultRes = await fetch(`${spaceUrl}/gradio_api/call/${apiName}/${event_id}`, {
     headers: authHeaders,
   });
 
