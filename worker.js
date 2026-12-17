@@ -145,7 +145,7 @@ export default {
                   description: desc,
                 };
               })
-              .filter((v) => v.id.startsWith("hf:ar-") || v.id.startsWith("hf:en-US-"));
+              .filter((v) => v.id.startsWith("hf:ar-"));
           }
         }
       } catch (_) {}
