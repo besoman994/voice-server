@@ -205,57 +205,95 @@ export function replaceReactionTags(text, pick) {
     .trim();
 }
 
-// Gemini: تعليمات أداء بين أقواس
-function buildGeminiExpressivePrompt(text, emotion) {
-  const prompt = replaceReactionTags(text, (def) => ` (${def.gemini}) `);
+// ===== أساليب الأداء والمشاعر (الخانة "أسلوب الأداء" في التطبيق) =====
+// كل أسلوب له: وصف أداء لـ Gemini + إعدادات ElevenLabs. الأسلوب الفارغ = كلام طبيعي معتدل.
+// القاعدة: لا أصوات غير لفظية (ضحك/تنهد/بكاء...) إلا عند وجود وسم تعبير صريح في النص.
+const NATURAL_PROFILE = {
+  gemini: "طبيعية معتدلة كحديث يومي هادئ وواضح، بإيقاع متوسط وبدون أي مبالغة في الانفعال",
+  el: { stability: 0.65, similarity_boost: 0.80, style: 0.05, use_speaker_boost: true },
+};
 
-  const performanceRules =
-    "أنت ممثل صوتي بشري. ألقِ النص بأداء حيوي واقعي. " +
-    "أي عبارة بين قوسين هي تعليمة أداء وليست نصاً للقراءة: نفّذها كصوت بشري حقيقي في موضعها بالضبط " +
-    "(ضحك أو نفَس أو همس أو بكاء...) ولا تنطق كلمات التعليمة أبداً، ولا تحوّل الضحك إلى حروف مثل «ها ها». " +
-    "بعد كل تعبير تابع النص بنبرته الطبيعية، إلا إذا كانت التعليمة همساً فاستمر به حتى نهاية الجملة.";
+const STYLE_PROFILES = [
+  { key: "دافئة وحنونة",  gemini: "دافئة وحنونة ومتعاطفة، بصوت لطيف وإيقاع بطيء نسبياً",
+    el: { stability: 0.55, similarity_boost: 0.80, style: 0.25, use_speaker_boost: true } },
+  { key: "حماسية",        gemini: "حماسية مبهجة مليئة بالطاقة، بإيقاع أسرع قليلاً ونبرة مرتفعة نسبياً",
+    el: { stability: 0.40, similarity_boost: 0.80, style: 0.50, use_speaker_boost: true } },
+  { key: "حزينة",         gemini: "حزينة هادئة مشوبة بالأسى والشجن، بإيقاع بطيء ونبرة منخفضة",
+    el: { stability: 0.50, similarity_boost: 0.80, style: 0.40, use_speaker_boost: true } },
+  { key: "هادئة ومسترخية", gemini: "هادئة ومسترخية، بإيقاع بطيء ثابت وصوت منخفض وناعم",
+    el: { stability: 0.75, similarity_boost: 0.75, style: 0.10, use_speaker_boost: false } },
+  { key: "حازمة",         gemini: "حازمة وقوية وواثقة، بصوت ثابت وواضح وإيقاع منضبط",
+    el: { stability: 0.60, similarity_boost: 0.85, style: 0.30, use_speaker_boost: true } },
+  { key: "قلقة",          gemini: "قلقة ومتوترة ومتوجسة، بإيقاع متقطع قليلاً وارتباك خفيف في الأداء",
+    el: { stability: 0.40, similarity_boost: 0.80, style: 0.45, use_speaker_boost: true } },
+  { key: "غاضبة",         gemini: "غاضبة وحادة بانفعال شديد، بصوت قوي ومرتفع وإيقاع سريع",
+    el: { stability: 0.30, similarity_boost: 0.85, style: 0.70, use_speaker_boost: true } },
+  { key: "ساخرة",         gemini: "ساخرة مازحة بنبرة مبتسمة خفيفة وتهكم لطيف، بأداء كلامي فقط",
+    el: { stability: 0.45, similarity_boost: 0.80, style: 0.45, use_speaker_boost: true } },
+  { key: "غامضة",         gemini: "غامضة ومشوقة مثل رواة القصص، بإيقاع بطيء ووقفات قصيرة وصوت منخفض",
+    el: { stability: 0.50, similarity_boost: 0.80, style: 0.40, use_speaker_boost: true } },
+  { key: "همس عاطفي",     gemini: "همس عاطفي خافت ورقيق جداً كحديث سرّي، من أول النص إلى آخره",
+    el: { stability: 0.50, similarity_boost: 0.75, style: 0.50, use_speaker_boost: false } },
+];
 
-  const directorNotes = emotion
-    ? `تقمص ببراعة مشاعر (${emotion}) بأداء بشري فائق الواقعية. ${performanceRules}`
-    : performanceRules;
-
-  return `[تعليمات الإخراج الصوتي: ${directorNotes}]\n\nالنص المُراد إلقاؤه:\n${prompt}`;
+function getStyleProfile(emotion) {
+  const e = String(emotion || "").trim();
+  if (!e) return NATURAL_PROFILE;
+  const found = STYLE_PROFILES.find((p) => e.includes(p.key));
+  if (found) return found;
+  // أسلوب مخصص غير معروف: نستخدم وصفه كما هو مع إعدادات معتدلة
+  return { gemini: e, el: { stability: 0.50, similarity_boost: 0.80, style: 0.30, use_speaker_boost: true } };
 }
 
-// ElevenLabs وبقية المحركات: نص بديل يُنطق أو وقفة
+function hasKnownReaction(text) {
+  return [...String(text || "").matchAll(REACTION_TAG_RE)].some((m) => findReaction(m[1]));
+}
+
+// Gemini: تعليمات صارمة. التعبيرات لا تُنفَّذ إلا إذا كُتب وسمها في النص.
+function buildGeminiExpressivePrompt(text, emotion) {
+  const profile = getStyleProfile(emotion);
+  const withReactions = hasKnownReaction(text);
+  const prompt = replaceReactionTags(text, (def) => ` (${def.gemini}) `);
+
+  const rules = [
+    "اقرأ النص أدناه حرفياً كما هو بنفس كلماته وترتيبه، دون إضافة أو حذف أو تكرار أي كلمة.",
+    `نبرة الأداء المطلوبة: ${profile.gemini}. التزم بهذه النبرة من أول النص إلى آخره.`,
+    "لا تُدخل أي صوت غير لفظي من عندك. ما ليس مكتوباً في النص لا يُؤدَّى.",
+  ];
+  if (withReactions) {
+    rules.push(
+      "العبارات بين قوسين هي تعليمات أداء وليست نصاً للقراءة: نفّذ كل واحدة منها فقط كصوت بشري حقيقي " +
+        "في موضعها بالضبط، ولا تنطق كلمات التعليمة، ثم تابع النص بنبرته. " +
+        "وإن كانت التعليمة همساً فاستمر به حتى نهاية الجملة."
+    );
+  }
+
+  return `[تعليمات الإخراج الصوتي: ${rules.join(" ")}]\n\nالنص المُراد إلقاؤه:\n${prompt}`;
+}
+
+// ElevenLabs وبقية المحركات: نص بديل لكل وسم (يُستعمل فقط عند وجود وسوم)
 export function adaptReactionsForElevenLabs(text) {
   return replaceReactionTags(text, (def) => def.el);
 }
 
-function getElevenLabsEmotionSettings(emotion, text) {
-  const e = (emotion || "").toLowerCase();
-  const t = (text || "").toLowerCase();
+// إعدادات ElevenLabs: ثبات عالٍ للكلام الطبيعي، وثبات منخفض فقط عند كتابة وسم تعبير صريح
+export function getElevenLabsEmotionSettings(emotion, text) {
+  const t = String(text || "").toLowerCase();
 
-  const hasWhisper = /\[whisper/.test(t) || e.includes("همس");
-  const hasLaugh = /\[(laugh|giggle|chuckle)/.test(t) || e.includes("فرح") || e.includes("حماس");
-  const hasCry = /\[(cry|cries|sob)/.test(t) || e.includes("حزن");
-
-  if (hasWhisper) {
-    return { stability: 0.32, similarity_boost: 0.75, style: 0.70, use_speaker_boost: false };
-  }
-  if (hasCry) {
-    return { stability: 0.28, similarity_boost: 0.80, style: 0.65, use_speaker_boost: true };
-  }
-  if (hasLaugh) {
-    return { stability: 0.32, similarity_boost: 0.85, style: 0.65, use_speaker_boost: true };
-  }
-
-  if (e.includes("غضب") || e.includes("انفعال")) {
-    return { stability: 0.25, similarity_boost: 0.85, style: 0.75, use_speaker_boost: true };
-  }
-  if (e.includes("هدوء") || e.includes("استرخاء")) {
-    return { stability: 0.65, similarity_boost: 0.75, style: 0.20, use_speaker_boost: false };
-  }
-  if (e.includes("حازم") || e.includes("ثقة")) {
-    return { stability: 0.55, similarity_boost: 0.90, style: 0.30, use_speaker_boost: true };
+  if (hasKnownReaction(t)) {
+    if (/\[whisper/.test(t)) {
+      return { stability: 0.32, similarity_boost: 0.75, style: 0.70, use_speaker_boost: false };
+    }
+    if (/\[(cry|cries|sob)/.test(t)) {
+      return { stability: 0.28, similarity_boost: 0.80, style: 0.65, use_speaker_boost: true };
+    }
+    if (/\[(laugh|giggle|chuckle)/.test(t)) {
+      return { stability: 0.32, similarity_boost: 0.85, style: 0.65, use_speaker_boost: true };
+    }
+    return { stability: 0.38, similarity_boost: 0.80, style: 0.50, use_speaker_boost: true };
   }
 
-  return { stability: 0.45, similarity_boost: 0.80, style: 0.35, use_speaker_boost: true };
+  return { ...getStyleProfile(emotion).el };
 }
 
 function base64ToArrayBuffer(base64Str) {
