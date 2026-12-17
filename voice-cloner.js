@@ -1,6 +1,6 @@
 import { adaptReactionsForElevenLabs, getElevenLabsEmotionSettings } from "./tts.js";
 
-// استنساخ الصوت الفعلي عبر ElevenLabs Instant Voice Cloning + بديل Zero-Shot حقيقي مجاني
+// استنساخ الصوت الفعلي عبر ElevenLabs Instant Voice Cloning + بديل Zero-Shot متعدد اللغات يدعم العربية
 export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refMime, textToSpeak, env }) {
   if (!refBytes || refBytes.byteLength === 0) {
     throw new Error("العينة الصوتية المرجعية فارغة.");
@@ -141,7 +141,6 @@ async function discoverGradioEndpoint(spaceUrl, authHeaders) {
     if (!named || typeof named !== "object") return null;
 
     const entries = Object.entries(named);
-    // نبحث عن الدالة التي تستقبل نصاً وملفاً صوتياً
     const match = entries.find(([, def]) => {
       const params = Array.isArray(def?.parameters) ? def.parameters : [];
       const hasFile = params.some((p) =>
@@ -163,10 +162,27 @@ async function discoverGradioEndpoint(spaceUrl, authHeaders) {
   }
 }
 
+function pickLanguageOption(param, isArabic) {
+  const choices = Array.isArray(param?.type?.enum) ? param.type.enum : [];
+  const targetCode = isArabic ? "ar" : "en";
+  const targetWord = isArabic ? "arabic" : "english";
+
+  if (choices.length > 0) {
+    const exact = choices.find((c) => String(c).toLowerCase() === targetCode);
+    if (exact) return exact;
+    const byWord = choices.find((c) => String(c).toLowerCase().includes(targetWord));
+    if (byWord) return byWord;
+    const byPrefix = choices.find((c) => String(c).toLowerCase().startsWith(targetCode));
+    if (byPrefix) return byPrefix;
+  }
+  return targetCode;
+}
+
 async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpeak, hfToken) {
   const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
-  const spaceUrl = "https://resembleai-chatterbox.hf.space";
+  const spaceUrl = "https://resembleai-chatterbox-multilingual-tts.hf.space";
   const fileName = `ref_voice.${refExt}`;
+  const isArabic = /[\u0600-\u06FF]/.test(textToSpeak);
 
   const uploadForm = new FormData();
   uploadForm.append("files", new Blob([refBytes], { type: refMime }), fileName);
@@ -180,7 +196,7 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpea
   if (!upRes.ok) {
     const upErr = await upRes.text().catch(() => "");
     throw new Error(
-      `سيرفر الاستنساخ المجاني مشغول حالياً (${upRes.status}) ${upErr ? `- ${upErr}` : ""}`
+      `سيرفر الاستنساخ متعدد اللغات مشغول حالياً (${upRes.status}) ${upErr ? `- ${upErr}` : ""}`
     );
   }
 
@@ -199,7 +215,6 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpea
     meta: { _type: "gradio.FileData" },
   };
 
-  // اكتشاف اسم الدالة والمدخلات تلقائياً من السيرفر
   const discovered = await discoverGradioEndpoint(spaceUrl, authHeaders);
   const apiName = discovered?.apiName || "generate_tts_audio";
   let payloadData;
@@ -207,6 +222,7 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpea
   if (discovered && discovered.parameters.length > 0) {
     let textSet = false;
     let audioSet = false;
+    let langSet = false;
     payloadData = discovered.parameters.map((p) => {
       const comp = String(p?.component || "").toLowerCase();
       const name = String(p?.parameter_name || p?.label || "").toLowerCase();
@@ -216,6 +232,10 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpea
         audioSet = true;
         return fileDataObj;
       }
+      if (!langSet && (name.includes("lang") || comp.includes("dropdown"))) {
+        langSet = true;
+        return pickLanguageOption(p, isArabic);
+      }
       if (!textSet && (comp.includes("text") || type === "string" || name.includes("text"))) {
         textSet = true;
         return textToSpeak;
@@ -223,7 +243,7 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpea
       return p?.parameter_has_default ? p.parameter_default : null;
     });
   } else {
-    payloadData = [textToSpeak, fileDataObj, 0.5, 0.8, 0, 0.5];
+    payloadData = [textToSpeak, isArabic ? "ar" : "en", fileDataObj, 0.5, 0.8, 0, 0.5];
   }
 
   const initRes = await fetch(`${spaceUrl}/gradio_api/call/${apiName}`, {
