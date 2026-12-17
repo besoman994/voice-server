@@ -1,7 +1,5 @@
-import { edgeTtsSynthesize } from "./edge-tts.js";
-
 // تحويل النص إلى صوت بتعبيرات بشرية حقيقية (ضحكات، همسات، تنهدات):
-// Bark + CosyVoice/F5 + ElevenLabs + Gemini 3.8 + Hugging Face
+// ElevenLabs + Gemini
 export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey) {
   const cleanText = (text || "").trim();
   if (!cleanText) {
@@ -9,17 +7,10 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
   }
 
   const promptEmotion = (stylePrompt || "").trim();
-  const hfToken = envOrKey?.HF_TOKEN || null;
 
-  // 1. إذا كان الصوت المختار من عائلة Bark التعبيرية (يبدأ بـ bark:)
-  if (voiceName && voiceName.startsWith("bark:")) {
-    const barkVoiceId = voiceName.slice(5).trim() || "v2/ar_speaker_1";
-    return await generateViaBarkTTS(cleanText, barkVoiceId, hfToken);
-  }
-
-  // 2. إذا كان الصوت المختار من عائلة CosyVoice / F5-TTS العاطفية (يبدأ بـ cosy: أو f5:)
-  if (voiceName && (voiceName.startsWith("cosy:") || voiceName.startsWith("f5:"))) {
-    return await generateViaCosyOrF5(cleanText, voiceName, promptEmotion, hfToken);
+  // أصوات المحركات المحذوفة (Bark / CosyVoice / F5 / Microsoft Neural)
+  if (voiceName && /^(bark|cosy|f5|hf):/.test(voiceName)) {
+    throw new Error("هذا الصوت لم يعد متاحاً. اختر صوتاً من Gemini أو ElevenLabs.");
   }
 
   // 3. إذا كان الصوت المختار من ElevenLabs (يبدأ بـ el:)
@@ -80,11 +71,6 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
       }
     }
     throw new Error(lastElevenErr);
-  }
-
-  // 4. إذا كان الصوت المختار من Hugging Face Neural (يبدأ بـ hf:)
-  if (voiceName && voiceName.startsWith("hf:")) {
-    return await generateViaHuggingFaceTTS(cleanText, voiceName.slice(3).trim(), hfToken);
   }
 
   // 5. الأصوات الافتراضية: Gemini 3.8 Flash TTS مع تفسير المشاعر والتعبيرات البشرية
@@ -164,72 +150,6 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
   throw new Error(lastGeminiError);
 }
 
-// 1. توليد الأصوات التعبيرية عبر Bark AI (يدعم الضحك والهمس والتنهيد مباشرة)
-async function generateViaBarkTTS(text, barkSpeaker, hfToken) {
-  const authHeaders = hfToken ? { Authorization: `Bearer ${hfToken}` } : {};
-  const barkSpace = "https://suno-bark.hf.space";
-
-  try {
-    const res = await fetch(`${barkSpace}/api/generate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders },
-      body: JSON.stringify({
-        text: text,
-        history_prompt: barkSpeaker || "v2/ar_speaker_1",
-      }),
-    });
-
-    if (res.ok) {
-      const audioBuf = await res.arrayBuffer();
-      if (audioBuf.byteLength > 200) return audioBuf;
-    }
-  } catch (_) {}
-
-  // بديل مرآة سريع لـ Bark عبر Gradio
-  const mirrorSpace = "https://hf-mirror.com/api/spaces/suno/bark/predict";
-  try {
-    const mRes = await fetch(mirrorSpace, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders },
-      body: JSON.stringify({ data: [text, barkSpeaker || "v2/ar_speaker_1"] }),
-    });
-    if (mRes.ok) {
-      const data = await mRes.json().catch(() => null);
-      const audioUrl = data?.data?.[0]?.name || data?.data?.[0];
-      if (typeof audioUrl === "string" && audioUrl.startsWith("http")) {
-        const aRes = await fetch(audioUrl);
-        if (aRes.ok) return await aRes.arrayBuffer();
-      }
-    }
-  } catch (_) {}
-
-  throw new Error("سيرفر Bark التعبيري مشغول حالياً، يرجى المحاولة بعد لحظات.");
-}
-
-// 2. توليد الأصوات عبر CosyVoice 2 / F5-TTS
-async function generateViaCosyOrF5(text, voiceName, stylePrompt, hfToken) {
-  const authHeaders = hfToken ? { Authorization: `Bearer ${hfToken}` } : {};
-  const spaceUrl = "https://funasr-cosyvoice2.hf.space";
-
-  try {
-    const res = await fetch(`${spaceUrl}/api/tts`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders },
-      body: JSON.stringify({
-        text,
-        voice: voiceName.replace(/^(cosy|f5):/, ""),
-        style: stylePrompt || "natural",
-      }),
-    });
-    if (res.ok) {
-      const buf = await res.arrayBuffer();
-      if (buf.byteLength > 200) return buf;
-    }
-  } catch (_) {}
-
-  throw new Error("سيرفر CosyVoice/F5 مشغول حالياً، يرجى تجربة صوت آخر أو المحاولة لاحقاً.");
-}
-
 // تكييف نصوص المشاعر التعبيرية مع Gemini
 function buildGeminiExpressivePrompt(text, emotion) {
   let prompt = text
@@ -289,24 +209,6 @@ function getElevenLabsEmotionSettings(emotion, text) {
   }
 
   return { stability: 0.45, similarity_boost: 0.80, style: 0.35, use_speaker_boost: true };
-}
-
-// أصوات Microsoft Neural: اتصال مباشر بخدمة Edge للقراءة الصوتية (بدون وسطاء أو مفاتيح)
-async function generateViaHuggingFaceTTS(text, neuralVoiceId, _hfToken) {
-  const cleanId = (neuralVoiceId || "").trim();
-  const voice = cleanId.endsWith("Neural") ? cleanId : `${cleanId}Neural`;
-
-  // رموز المشاعر مثل [laughs] لا تفهمها أصوات Neural فنحولها لوقفة قصيرة
-  const spoken = text
-    .replace(/\[(laughs?|whispers?|sighs?|gasp|hesitation|cries?|breath)\]/gi, " ... ")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-
-  try {
-    return await edgeTtsSynthesize(spoken || text, voice);
-  } catch (e) {
-    throw new Error(`تعذر توليد صوت Microsoft Neural حالياً (${e.message}).`);
-  }
 }
 
 function base64ToArrayBuffer(base64Str) {
