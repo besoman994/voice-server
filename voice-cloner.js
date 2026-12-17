@@ -135,9 +135,10 @@ export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refM
 async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpeak, hfToken) {
   const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
   const spaceUrl = "https://resembleai-chatterbox.hf.space";
+  const fileName = `ref_voice.${refExt}`;
 
   const uploadForm = new FormData();
-  uploadForm.append("files", new Blob([refBytes], { type: refMime }), `ref_voice.${refExt}`);
+  uploadForm.append("files", new Blob([refBytes], { type: refMime }), fileName);
 
   const upRes = await fetch(`${spaceUrl}/gradio_api/upload`, {
     method: "POST",
@@ -146,8 +147,9 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpea
   });
 
   if (!upRes.ok) {
+    const upErr = await upRes.text().catch(() => "");
     throw new Error(
-      "سيرفر الاستنساخ المجاني مشغول حالياً؛ أضف مفتاح ElevenLabs مدفوع (Starter+) أو أعد المحاولة بعد دقيقة."
+      `سيرفر الاستنساخ المجاني مشغول حالياً (${upRes.status}) ${upErr ? `- ${upErr}` : ""}`
     );
   }
 
@@ -165,7 +167,12 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpea
     body: JSON.stringify({
       data: [
         textToSpeak,
-        { path: serverFilePath, meta: { _type: "gradio.FileData" } },
+        {
+          path: serverFilePath,
+          orig_name: fileName,
+          mime_type: refMime,
+          meta: { _type: "gradio.FileData" },
+        },
         0.5,
         0.8,
         0,
@@ -175,7 +182,10 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpea
   });
 
   if (!initRes.ok) {
-    throw new Error(`تعذر بدء معالجة الاستنساخ الصوتي على السيرفر (${initRes.status}).`);
+    const initErr = await initRes.text().catch(() => "");
+    throw new Error(
+      `تعذر بدء معالجة الاستنساخ الصوتي على السيرفر (${initRes.status}): ${initErr || "السيرفر المجاني متوقف أو تغيرت إعداداته"}`
+    );
   }
 
   const initData = await initRes.json().catch(() => ({}));
@@ -189,12 +199,13 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpea
   });
 
   if (!resultRes.ok) {
-    throw new Error(`تعذر استلام نتيجة الاستنساخ الصوتي (${resultRes.status}).`);
+    const resErr = await resultRes.text().catch(() => "");
+    throw new Error(`تعذر استلام نتيجة الاستنساخ الصوتي (${resultRes.status}): ${resErr}`);
   }
 
   const streamText = await resultRes.text();
   if (streamText.includes("event: error")) {
-    throw new Error("حدث خطأ داخل سيرفر الاستنساخ المجاني، يرجى المحاولة بعينة صوتية أوضح.");
+    throw new Error(`حدث خطأ داخل سيرفر الاستنساخ المجاني: ${streamText.slice(0, 200)}`);
   }
 
   for (const line of streamText.split("\n")) {
