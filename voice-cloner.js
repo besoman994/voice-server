@@ -1,3 +1,5 @@
+import { adaptReactionsForElevenLabs } from "./tts.js";
+
 // استنساخ الصوت الفعلي عبر ElevenLabs Instant Voice Cloning + بديل Zero-Shot حقيقي مجاني
 export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refMime, textToSpeak, env }) {
   if (!refBytes || refBytes.byteLength === 0) {
@@ -62,7 +64,7 @@ export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refM
               "Accept": "audio/mpeg",
             },
             body: JSON.stringify({
-              text: textToSpeak.trim(),
+              text: adaptReactionsForElevenLabs(textToSpeak),
               model_id: "eleven_multilingual_v2",
               voice_settings: {
                 stability: 0.45,
@@ -120,7 +122,7 @@ export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refM
     }
   }
 
-  const finalText = (textToSpeak || "").trim();
+  const finalText = adaptReactionsForElevenLabs(textToSpeak || "");
   if (!finalText) {
     throw new Error(
       `لاستنساخ الصوت مجاناً بدون باقة ElevenLabs مدفوعة، يرجى كتابة النص المراد نطقه بالصوت المستنسخ.${
