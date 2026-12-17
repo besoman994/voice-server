@@ -331,10 +331,11 @@ export default {
 3. أضف علامات الترقيم المناسبة (، . ؟ ! ...) لضبط وقفات التنفس ونبرة الصوت، ولا تحذف أي علامات تعبيرية مثل [laughs] أو [whispers].
 4. أعد النص المشكّل فقط بدون أي مقدمات أو شروحات أو علامات تنصيص.`;
 
+        const textModel = env.GEMINI_TEXT_MODEL || "gemini-2.5-flash-lite";
         let lastErr = "تعذر تشكيل النص";
         for (const apiKey of serverGeminiKeys) {
           try {
-            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`;
+            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${textModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
             const res = await fetch(endpoint, {
               method: "POST",
@@ -381,7 +382,7 @@ export default {
           ...env,
           ALL_ELEVEN_KEYS: [...new Set([...customElevenKeys, ...serverElevenKeys])],
           ALL_GEMINI_KEYS: [...new Set(serverGeminiKeys)],
-          HF_TOKEN: uniqueHfKeys[0] || env.HF_TOKEN,
+          HF_TOKEN: serverHfKeys[0] || env.HF_TOKEN,
         };
 
         const contentType = request.headers.get("content-type") || "";
