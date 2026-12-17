@@ -1,19 +1,18 @@
-// تحويل النص إلى صوت بتعبيرات بشرية حقيقية (ضحكات، همسات، تنهدات):
-// ElevenLabs + Gemini
+// تحويل النص إلى صوت بتعبيرات بشرية حقيقية - بدون نطق التوجيهات أو إفساد النبرة
 export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey) {
-  const cleanText = (text || "").trim();
-  if (!cleanText) {
+  const cleanRawText = (text || "").trim();
+  if (!cleanRawText) {
     throw new Error("النص المراد تحويله فارغ.");
   }
 
   const promptEmotion = (stylePrompt || "").trim();
 
-  // أصوات المحركات المحذوفة (Bark / CosyVoice / F5 / Microsoft Neural)
+  // أصوات المحركات الملغاة
   if (voiceName && /^(bark|cosy|f5|hf):/.test(voiceName)) {
     throw new Error("هذا الصوت لم يعد متاحاً. اختر صوتاً من Gemini أو ElevenLabs.");
   }
 
-  // 3. إذا كان الصوت المختار من ElevenLabs (يبدأ بـ el:)
+  // 1. إذا كان الصوت المختار من ElevenLabs (el:)
   if (voiceName && voiceName.startsWith("el:")) {
     const rawVoiceId = voiceName.slice(3).trim();
     const elevenKeys = envOrKey?.ALL_ELEVEN_KEYS || [
@@ -27,9 +26,9 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
       throw new Error("لم يتم توفير مفتاح ElevenLabs API.");
     }
 
-    // تنظيف النص وتكييف رموز المشاعر مع ElevenLabs
-    const adaptedText = adaptReactionsForElevenLabs(cleanText);
-    const emotionSettings = getElevenLabsEmotionSettings(promptEmotion, cleanText);
+    // تنظيف النص تماماً من أي وسوم معقوفة حتى لا تُنطق
+    const adaptedText = adaptReactionsForElevenLabs(cleanRawText);
+    const emotionSettings = getElevenLabsEmotionSettings(promptEmotion, cleanRawText);
 
     let lastElevenErr = "فشل التوليد عبر ElevenLabs";
     for (const apiKey of elevenKeys) {
@@ -73,7 +72,7 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     throw new Error(lastElevenErr);
   }
 
-  // 5. الأصوات الافتراضية: Gemini 3.8 Flash TTS مع تفسير المشاعر والتعبيرات البشرية
+  // 2. الأصوات الرسمية: Gemini TTS
   const geminiKeys = typeof envOrKey === "string"
     ? [envOrKey]
     : (envOrKey?.ALL_GEMINI_KEYS || [
@@ -85,7 +84,10 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     throw new Error("لم يتم ضبط متغير GEMINI_API_KEYS في السيرفر.");
   }
 
-  const geminiPromptText = buildGeminiExpressivePrompt(cleanText, promptEmotion);
+  // تنظيف النص الصوتي بحيث يحتوي فقط على الكلام وعلامات الترقيم
+  const cleanSpokenText = convertTagsForSpeech(cleanRawText);
+  // التعليمات الإخراجية للنبرة تُرسل عبر system_instruction وليس داخل نص القراءة
+  const directorInstruction = buildDirectorInstruction(cleanRawText, promptEmotion);
   const ttsModel = (typeof envOrKey === "object" && envOrKey?.GEMINI_TTS_MODEL) || "gemini-3.1-flash-tts-preview";
 
   let lastGeminiError = "فشل التوليد عبر Gemini";
@@ -97,7 +99,10 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: geminiPromptText }] }],
+          system_instruction: {
+            parts: [{ text: directorInstruction }],
+          },
+          contents: [{ parts: [{ text: cleanSpokenText }] }],
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: {
@@ -150,150 +155,119 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
   throw new Error(lastGeminiError);
 }
 
-// ===== التعبيرات الصوتية البشرية =====
-// لكل وسم بين معقوفين مثل [laugh-long]: تعليمة أداء لـ Gemini، ونص بديل لـ ElevenLabs.
-// لإضافة تعبير جديد: أضف سطراً هنا، ثم أضف زراً له في التطبيق بالوسم نفسه.
-const REACTIONS = {
-  "laugh":         { gemini: "ضحكة طبيعية متوسطة قصيرة وصادقة", el: " ...ههه... " },
-  "laugh-short":   { gemini: "ضحكة قصيرة وخاطفة بنفَس واحد سريع", el: " ههه. " },
-  "laugh-long":    { gemini: "ضحكة طويلة متواصلة تعلو تدريجياً ثم تهدأ، بصوت ضحك حقيقي", el: " هههههههه... " },
-  "laugh-loud":    { gemini: "قهقهة عالية من القلب بصوت مرتفع وانطلاق كامل", el: " ههههه! " },
-  "laugh-nervous": { gemini: "ضحكة متوترة قصيرة فيها ارتباك وحرج", el: " هه.. هه.. " },
-  "laugh-evil":    { gemini: "ضحكة شريرة ساخرة بنبرة منخفضة وبطيئة", el: " هاهاهاها... " },
-  "giggle":        { gemini: "ضحكة خافتة مرحة متقطعة مثل القهقهة الخجولة", el: " هيهي... " },
-  "chuckle":       { gemini: "ضحكة مكتومة هادئة من الحلق بدون انفتاح كامل", el: " هه هه... " },
-  "whisper":       { gemini: "ابدأ من هنا بصوت هامس خافت جداً حتى نهاية الجملة", el: " ... " },
-  "sigh":          { gemini: "تنهيدة طبيعية بنفَس مسموع", el: " ...آه... " },
-  "sigh-relief":   { gemini: "تنهيدة ارتياح عميقة بزفير طويل مسترخٍ", el: " هووف... " },
-  "sigh-sad":      { gemini: "تنهيدة حزينة ثقيلة بصوت منكسر وبطيء", el: " آآآه... " },
-  "sigh-tired":    { gemini: "تنهيدة تعب وإرهاق بزفير متثاقل", el: " أوف... " },
-  "gasp":          { gemini: "شهقة مفاجئة سريعة من الدهشة أو الخوف", el: " ! " },
-  "breath":        { gemini: "نفَس عميق مسموع قبل المتابعة", el: " ... " },
-  "sniff":         { gemini: "شهيق قصير مسموع من الأنف", el: " ... " },
-  "cry":           { gemini: "بكاء خفيف بصوت متهدج ومخنوق", el: " ... " },
-  "sob":           { gemini: "نحيب متقطع مع شهقات وبكاء حقيقي", el: " ... " },
-  "hesitation":    { gemini: "تردد وتلعثم قصير مع وقفة تفكير", el: " أم.. " },
-  "hmm":           { gemini: "صوت تفكير هادئ بفم مغلق: همم", el: " همم... " },
-  "cough":         { gemini: "سعلة قصيرة", el: " ... " },
-  "clear-throat":  { gemini: "تنحنح قصير لجلاء الحلق", el: " ... " },
-  "yawn":          { gemini: "تثاؤب طويل بصوت مسموع", el: " ... " },
-  "hum":           { gemini: "دندنة قصيرة بلحن بسيط بدون كلمات", el: " ... " },
-};
-
-// أسماء قديمة أو بديلة تُحوَّل إلى الاسم الأساسي
-const REACTION_ALIASES = {
-  laughs: "laugh", whispers: "whisper", sighs: "sigh", cries: "cry", gasps: "gasp",
-  sobs: "sob", giggles: "giggle", chuckles: "chuckle", coughs: "cough", yawns: "yawn",
-  breathe: "breath", hesitate: "hesitation",
-};
-
-const REACTION_TAG_RE = /\[([a-z][a-z-]*)\]/gi;
-
-function findReaction(name) {
-  const key = String(name || "").toLowerCase();
-  return REACTIONS[REACTION_ALIASES[key] || key];
-}
-
-// يستبدل كل وسم بنص يحدده المحرك. الوسوم غير المعروفة تُحذف حتى لا تُقرأ بصوت عالٍ.
-export function replaceReactionTags(text, pick) {
-  return String(text || "")
-    .replace(REACTION_TAG_RE, (_, name) => {
-      const def = findReaction(name);
-      return def ? pick(def) : " ";
-    })
-    .replace(/[ \t]{2,}/g, " ")
+// دالة تنظيف الوسوم وتحويلها لأصوات طبيعية دون وضع أي كلمات وصفية تُقرأ
+export function convertTagsForSpeech(text) {
+  if (!text) return "";
+  return String(text)
+    // الضحكات: علامات ترقيم مع صوت الضحك البسيط المقروء طبيعياً
+    .replace(/\[(laugh-short|giggle|chuckle)\]/gi, " ههه، ")
+    .replace(/\[(laugh-long|laugh-loud|laugh)\]/gi, " ههههه! ")
+    .replace(/\[laugh-nervous\]/gi, " هه.. ")
+    .replace(/\[laugh-evil\]/gi, " هاهاها! ")
+    // التنهد والأنفاس: وقفة طبيعية (نقط أو فواصل) حتى لا تنطق أي كلمة
+    .replace(/\[(sigh|sigh-relief|sigh-sad|sigh-tired|breath|sniff)\]/gi, " ... ")
+    // الشهقة
+    .replace(/\[gasp\]/gi, " ! ")
+    // الهمس: حذف الوسم تماماً حتى لا يقرأ أو يفسد النبرة
+    .replace(/\[whispers?\]/gi, " ")
+    // البكاء والنحيب: وقفات متهدجة
+    .replace(/\[(cry|cries|sob)\]/gi, " ... ")
+    // التردد والتفكير
+    .replace(/\[(hesitation|hmm)\]/gi, " ممم.. ")
+    // أي صوت آخر
+    .replace(/\[(cough|clear-throat|yawn|hum)\]/gi, " ... ")
+    // قاعدة أمان قطعية: حذف أي وسم متبقٍ بين معقوفين تماماً مهما كان اسمه
+    .replace(/\[[^\]]*\]/gi, " ")
+    .replace(/\s{2,}/g, " ")
     .trim();
 }
 
-// ===== أساليب الأداء والمشاعر (الخانة "أسلوب الأداء" في التطبيق) =====
-// كل أسلوب له: وصف أداء لـ Gemini + إعدادات ElevenLabs. الأسلوب الفارغ = كلام طبيعي معتدل.
-// القاعدة: لا أصوات غير لفظية (ضحك/تنهد/بكاء...) إلا عند وجود وسم تعبير صريح في النص.
+// تعليمات المخرج لـ Gemini تُرسل في system_instruction فقط
+function buildDirectorInstruction(originalText, emotion) {
+  const profile = getStyleProfile(emotion);
+  const t = String(originalText || "");
+
+  const hasLaugh = /\[(laugh|giggle|chuckle)/i.test(t);
+  const hasWhisper = /\[whisper/i.test(t);
+  const hasCry = /\[(cry|sob)/i.test(t);
+
+  const rules = [
+    "أنت معلق صوتي بشري محترف. مهمتك قراءة النص المرفق بصوت بشري واضح وواقعي.",
+    `نبرة الأداء المطلوبة: ${profile.gemini}. التزم بهذه النبرة في الأداء.`,
+    "قاعدة صارمة: اقرأ كلمات النص فقط. ممنوع قراءة أي تعليمات أو شروحات أو عبارات بين قوسين بصوتك نهائياً.",
+    "التزم بعلامات الترقيم والنقاط لإعطاء الوقفات والتنفس البشري الطبيعي.",
+  ];
+
+  if (hasLaugh) {
+    rules.push("عند مصادفة 'ههه' ادمج ضحكة عفوية خفيفة في صوتك دون تهجئة الحروف ككلمة جامدة.");
+  }
+  if (hasWhisper) {
+    rules.push("اخفض طبقة الصوت برقة عند الجمل المخصصة لذلك.");
+  }
+  if (hasCry) {
+    rules.push("اجعل النبرة مؤثرة ومتهدجة مع الوقفات.");
+  }
+
+  return rules.join(" ");
+}
+
+// أساليب الأداء المعتمدة
 const NATURAL_PROFILE = {
-  gemini: "طبيعية معتدلة كحديث يومي هادئ وواضح، بإيقاع متوسط وبدون أي مبالغة في الانفعال",
-  el: { stability: 0.65, similarity_boost: 0.80, style: 0.05, use_speaker_boost: true },
+  gemini: "طبيعية معتدلة كحديث يومي هادئ وواضح، بإيقاع متزن وبدون أي مبالغة",
+  el: { stability: 0.65, similarity_boost: 0.85, style: 0.05, use_speaker_boost: true },
 };
 
 const STYLE_PROFILES = [
-  { key: "دافئة وحنونة",  gemini: "دافئة وحنونة ومتعاطفة، بصوت لطيف وإيقاع بطيء نسبياً",
-    el: { stability: 0.55, similarity_boost: 0.80, style: 0.25, use_speaker_boost: true } },
-  { key: "حماسية",        gemini: "حماسية مبهجة مليئة بالطاقة، بإيقاع أسرع قليلاً ونبرة مرتفعة نسبياً",
-    el: { stability: 0.40, similarity_boost: 0.80, style: 0.50, use_speaker_boost: true } },
-  { key: "حزينة",         gemini: "حزينة هادئة مشوبة بالأسى والشجن، بإيقاع بطيء ونبرة منخفضة",
-    el: { stability: 0.50, similarity_boost: 0.80, style: 0.40, use_speaker_boost: true } },
-  { key: "هادئة ومسترخية", gemini: "هادئة ومسترخية، بإيقاع بطيء ثابت وصوت منخفض وناعم",
-    el: { stability: 0.75, similarity_boost: 0.75, style: 0.10, use_speaker_boost: false } },
-  { key: "حازمة",         gemini: "حازمة وقوية وواثقة، بصوت ثابت وواضح وإيقاع منضبط",
+  { key: "دافئة وحنونة",  gemini: "دافئة وحنونة ومتعاطفة، بصوت لطيف وإيقاع هادئ",
+    el: { stability: 0.55, similarity_boost: 0.85, style: 0.25, use_speaker_boost: true } },
+  { key: "حماسية",        gemini: "حماسية مبهجة مليئة بالطاقة والحيوية",
+    el: { stability: 0.45, similarity_boost: 0.85, style: 0.50, use_speaker_boost: true } },
+  { key: "حزينة",         gemini: "حزينة هادئة مشوبة بالشجن والأسى",
+    el: { stability: 0.50, similarity_boost: 0.85, style: 0.40, use_speaker_boost: true } },
+  { key: "هادئة ومسترخية", gemini: "هادئة ومسترخية ومريحة للأعصاب",
+    el: { stability: 0.70, similarity_boost: 0.80, style: 0.10, use_speaker_boost: false } },
+  { key: "حازمة",         gemini: "حازمة وقوية وواثقة كقائد رسمي",
     el: { stability: 0.60, similarity_boost: 0.85, style: 0.30, use_speaker_boost: true } },
-  { key: "قلقة",          gemini: "قلقة ومتوترة ومتوجسة، بإيقاع متقطع قليلاً وارتباك خفيف في الأداء",
-    el: { stability: 0.40, similarity_boost: 0.80, style: 0.45, use_speaker_boost: true } },
-  { key: "غاضبة",         gemini: "غاضبة وحادة بانفعال شديد، بصوت قوي ومرتفع وإيقاع سريع",
-    el: { stability: 0.30, similarity_boost: 0.85, style: 0.70, use_speaker_boost: true } },
-  { key: "ساخرة",         gemini: "ساخرة مازحة بنبرة مبتسمة خفيفة وتهكم لطيف، بأداء كلامي فقط",
+  { key: "قلقة",          gemini: "قلقة ومتوترة ومتوجسة بإيقاع متقطع خفيف",
     el: { stability: 0.45, similarity_boost: 0.80, style: 0.45, use_speaker_boost: true } },
-  { key: "غامضة",         gemini: "غامضة ومشوقة مثل رواة القصص، بإيقاع بطيء ووقفات قصيرة وصوت منخفض",
-    el: { stability: 0.50, similarity_boost: 0.80, style: 0.40, use_speaker_boost: true } },
-  { key: "همس عاطفي",     gemini: "همس عاطفي خافت ورقيق جداً كحديث سرّي، من أول النص إلى آخره",
-    el: { stability: 0.50, similarity_boost: 0.75, style: 0.50, use_speaker_boost: false } },
+  { key: "غاضبة",         gemini: "غاضبة وحادة بانفعال شديد وقوي",
+    el: { stability: 0.35, similarity_boost: 0.85, style: 0.65, use_speaker_boost: true } },
+  { key: "ساخرة",         gemini: "ساخرة مازحة بنبرة متهكمة لطيفة",
+    el: { stability: 0.50, similarity_boost: 0.85, style: 0.40, use_speaker_boost: true } },
+  { key: "غامضة",         gemini: "غامضة ومشوقة كسرد الحكايات والروايات",
+    el: { stability: 0.55, similarity_boost: 0.85, style: 0.40, use_speaker_boost: true } },
+  { key: "همس عاطفي",     gemini: "همس عاطفي خافت ورقيق جداً كحديث سرّي",
+    el: { stability: 0.50, similarity_boost: 0.80, style: 0.50, use_speaker_boost: false } },
 ];
 
 function getStyleProfile(emotion) {
   const e = String(emotion || "").trim();
   if (!e) return NATURAL_PROFILE;
   const found = STYLE_PROFILES.find((p) => e.includes(p.key));
-  if (found) return found;
-  // أسلوب مخصص غير معروف: نستخدم وصفه كما هو مع إعدادات معتدلة
-  return { gemini: e, el: { stability: 0.50, similarity_boost: 0.80, style: 0.30, use_speaker_boost: true } };
+  return found || { gemini: e, el: { stability: 0.50, similarity_boost: 0.85, style: 0.30, use_speaker_boost: true } };
 }
 
-function hasKnownReaction(text) {
-  return [...String(text || "").matchAll(REACTION_TAG_RE)].some((m) => findReaction(m[1]));
-}
-
-// Gemini: تعليمات صارمة. التعبيرات لا تُنفَّذ إلا إذا كُتب وسمها في النص.
-function buildGeminiExpressivePrompt(text, emotion) {
-  const profile = getStyleProfile(emotion);
-  const withReactions = hasKnownReaction(text);
-  const prompt = replaceReactionTags(text, (def) => ` (${def.gemini}) `);
-
-  const rules = [
-    "اقرأ النص أدناه حرفياً كما هو بنفس كلماته وترتيبه، دون إضافة أو حذف أو تكرار أي كلمة.",
-    `نبرة الأداء المطلوبة: ${profile.gemini}. التزم بهذه النبرة من أول النص إلى آخره.`,
-    "لا تُدخل أي صوت غير لفظي من عندك. ما ليس مكتوباً في النص لا يُؤدَّى.",
-  ];
-  if (withReactions) {
-    rules.push(
-      "العبارات بين قوسين هي تعليمات أداء وليست نصاً للقراءة: نفّذ كل واحدة منها فقط كصوت بشري حقيقي " +
-        "في موضعها بالضبط، ولا تنطق كلمات التعليمة، ثم تابع النص بنبرته. " +
-        "وإن كانت التعليمة همساً فاستمر به حتى نهاية الجملة."
-    );
-  }
-
-  return `[تعليمات الإخراج الصوتي: ${rules.join(" ")}]\n\nالنص المُراد إلقاؤه:\n${prompt}`;
-}
-
-// ElevenLabs وبقية المحركات: نص بديل لكل وسم (يُستعمل فقط عند وجود وسوم)
+// تجهيز النص لـ ElevenLabs مع حذف كل الوسوم المعقوفة
 export function adaptReactionsForElevenLabs(text) {
-  return replaceReactionTags(text, (def) => def.el);
+  return convertTagsForSpeech(text);
 }
 
-// إعدادات ElevenLabs: ثبات عالٍ للكلام الطبيعي، وثبات منخفض فقط عند كتابة وسم تعبير صريح
+// إعدادات ElevenLabs التلقائية
 export function getElevenLabsEmotionSettings(emotion, text) {
-  const t = String(text || "").toLowerCase();
+  const t = String(text || "");
+  const profile = getStyleProfile(emotion);
 
-  if (hasKnownReaction(t)) {
-    if (/\[whisper/.test(t)) {
-      return { stability: 0.32, similarity_boost: 0.75, style: 0.70, use_speaker_boost: false };
-    }
-    if (/\[(cry|cries|sob)/.test(t)) {
-      return { stability: 0.28, similarity_boost: 0.80, style: 0.65, use_speaker_boost: true };
-    }
-    if (/\[(laugh|giggle|chuckle)/.test(t)) {
-      return { stability: 0.32, similarity_boost: 0.85, style: 0.65, use_speaker_boost: true };
-    }
-    return { stability: 0.38, similarity_boost: 0.80, style: 0.50, use_speaker_boost: true };
+  if (/\[whisper/i.test(t)) {
+    return { stability: 0.45, similarity_boost: 0.85, style: 0.40, use_speaker_boost: false };
+  }
+  if (/\[(cry|sob)/i.test(t)) {
+    return { stability: 0.35, similarity_boost: 0.85, style: 0.55, use_speaker_boost: true };
+  }
+  if (/\[(laugh|giggle|chuckle)/i.test(t)) {
+    return { stability: 0.40, similarity_boost: 0.85, style: 0.55, use_speaker_boost: true };
   }
 
-  return { ...getStyleProfile(emotion).el };
+  return { ...profile.el };
 }
 
 function base64ToArrayBuffer(base64Str) {
