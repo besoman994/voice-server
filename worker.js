@@ -114,54 +114,59 @@ export default {
         { id: "f5:ar_expressive_2", provider: "f5tts", name: "F5 Noor", gender: "female", description: "انفعال صوتي متزن ومؤثر" },
       ];
 
-      let hfVoices = [];
-      try {
-        const hfUrl = "https://innoai-edge-tts-text-to-speech.hf.space/config";
-        const hfHeaders = serverHfKeys[0] ? { Authorization: `Bearer ${serverHfKeys[0]}` } : {};
-        const cfgRes = await fetch(hfUrl, { headers: hfHeaders });
-        if (cfgRes.ok) {
-          const cfg = await cfgRes.json();
-          const comp = (cfg.components || []).find(
-            (c) => Array.isArray(c.props?.choices) && c.props.choices.some((ch) => String(ch).includes("Neural"))
-          );
-          if (comp) {
-            const femaleNames = [
-              "Amany", "Zariyah", "Salma", "Fatima", "Layla", "Noura",
-              "Sana", "Rana", "Amina", "Heba", "Iman", "Reem",
-              "Mouna", "Samira", "Emma", "Jenny", "Aria", "Ava",
-            ];
-            hfVoices = comp.props.choices
-              .map((choice) => {
-                const raw = Array.isArray(choice) ? choice[0] : String(choice);
-                const shortId = raw.split(" - ")[0].trim();
-                const cleanEnglishName = shortId.replace(/Neural$/i, "").split("-").pop() || shortId;
-                const desc = raw.includes(" - ") ? raw.split(" - ")[1].trim() : shortId;
-                const isFemale = femaleNames.some((fn) => shortId.includes(fn));
-                return {
-                  id: `hf:${shortId}`,
-                  provider: "huggingface",
-                  name: cleanEnglishName,
-                  gender: isFemale ? "female" : "male",
-                  description: desc,
-                };
-              })
-              .filter((v) => v.id.startsWith("hf:ar-"));
-          }
-        }
-      } catch (_) {}
-
-      if (hfVoices.length === 0) {
-        hfVoices = [
-          { id: "hf:ar-SA-HamedNeural", provider: "huggingface", name: "Hamed", gender: "male", description: "العربية (السعودية)" },
-          { id: "hf:ar-SY-LaithNeural", provider: "huggingface", name: "Laith", gender: "male", description: "العربية (سوريا)" },
-          { id: "hf:ar-EG-ShakirNeural", provider: "huggingface", name: "Shakir", gender: "male", description: "العربية (مصر)" },
-          { id: "hf:ar-AE-HamdanNeural", provider: "huggingface", name: "Hamdan", gender: "male", description: "العربية (الإمارات)" },
-          { id: "hf:ar-SY-AmanyNeural", provider: "huggingface", name: "Amany", gender: "female", description: "العربية (سوريا)" },
-          { id: "hf:ar-SA-ZariyahNeural", provider: "huggingface", name: "Zariyah", gender: "female", description: "العربية (السعودية)" },
-          { id: "hf:ar-EG-SalmaNeural", provider: "huggingface", name: "Salma", gender: "female", description: "العربية (مصر)" },
-          { id: "hf:ar-AE-FatimaNeural", provider: "huggingface", name: "Fatima", gender: "female", description: "العربية (الإمارات)" },
-        ];
-      }
+      // قائمة ثابتة: فقط الأصوات التي لها ملف معاينة في public/previews
+      // عند إضافة صوت جديد: ارفع ملف المعاينة (اسم الصوت.mp3) ثم أضف سطراً هنا
+      const hfVoices = [
+        { id: "hf:ar-AE-FatimaNeural", provider: "huggingface", name: "Fatima", gender: "female", description: "العربية (الإمارات)" },
+        { id: "hf:ar-AE-HamdanNeural", provider: "huggingface", name: "Hamdan", gender: "male", description: "العربية (الإمارات)" },
+        { id: "hf:ar-BH-AliNeural", provider: "huggingface", name: "Ali", gender: "male", description: "العربية (البحرين)" },
+        { id: "hf:ar-BH-LailaNeural", provider: "huggingface", name: "Laila", gender: "female", description: "العربية (البحرين)" },
+        { id: "hf:ar-DZ-AminaNeural", provider: "huggingface", name: "Amina", gender: "female", description: "العربية (الجزائر)" },
+        { id: "hf:ar-DZ-IsmaelNeural", provider: "huggingface", name: "Ismael", gender: "male", description: "العربية (الجزائر)" },
+        { id: "hf:ar-EG-SalmaNeural", provider: "huggingface", name: "Salma", gender: "female", description: "العربية (مصر)" },
+        { id: "hf:ar-EG-ShakirNeural", provider: "huggingface", name: "Shakir", gender: "male", description: "العربية (مصر)" },
+        { id: "hf:ar-IQ-BasselNeural", provider: "huggingface", name: "Bassel", gender: "male", description: "العربية (العراق)" },
+        { id: "hf:ar-IQ-RanaNeural", provider: "huggingface", name: "Rana", gender: "female", description: "العربية (العراق)" },
+        { id: "hf:ar-JO-SanaNeural", provider: "huggingface", name: "Sana", gender: "female", description: "العربية (الأردن)" },
+        { id: "hf:ar-JO-TaimNeural", provider: "huggingface", name: "Taim", gender: "male", description: "العربية (الأردن)" },
+        { id: "hf:ar-KW-FahedNeural", provider: "huggingface", name: "Fahed", gender: "male", description: "العربية (الكويت)" },
+        { id: "hf:ar-KW-NouraNeural", provider: "huggingface", name: "Noura", gender: "female", description: "العربية (الكويت)" },
+        { id: "hf:ar-LB-LaylaNeural", provider: "huggingface", name: "Layla", gender: "female", description: "العربية (لبنان)" },
+        { id: "hf:ar-LB-RamiNeural", provider: "huggingface", name: "Rami", gender: "male", description: "العربية (لبنان)" },
+        { id: "hf:ar-LY-ImanNeural", provider: "huggingface", name: "Iman", gender: "female", description: "العربية (ليبيا)" },
+        { id: "hf:ar-LY-OmarNeural", provider: "huggingface", name: "Omar", gender: "male", description: "العربية (ليبيا)" },
+        { id: "hf:ar-MA-JamalNeural", provider: "huggingface", name: "Jamal", gender: "male", description: "العربية (المغرب)" },
+        { id: "hf:ar-MA-MounaNeural", provider: "huggingface", name: "Mouna", gender: "female", description: "العربية (المغرب)" },
+        { id: "hf:ar-OM-AbdullahNeural", provider: "huggingface", name: "Abdullah", gender: "male", description: "العربية (عُمان)" },
+        { id: "hf:ar-OM-AyshaNeural", provider: "huggingface", name: "Aysha", gender: "female", description: "العربية (عُمان)" },
+        { id: "hf:ar-QA-AmalNeural", provider: "huggingface", name: "Amal", gender: "female", description: "العربية (قطر)" },
+        { id: "hf:ar-QA-MoazNeural", provider: "huggingface", name: "Moaz", gender: "male", description: "العربية (قطر)" },
+        { id: "hf:ar-SA-HamedNeural", provider: "huggingface", name: "Hamed", gender: "male", description: "العربية (السعودية)" },
+        { id: "hf:ar-SA-ZariyahNeural", provider: "huggingface", name: "Zariyah", gender: "female", description: "العربية (السعودية)" },
+        { id: "hf:ar-SY-AmanyNeural", provider: "huggingface", name: "Amany", gender: "female", description: "العربية (سوريا)" },
+        { id: "hf:ar-SY-LaithNeural", provider: "huggingface", name: "Laith", gender: "male", description: "العربية (سوريا)" },
+        { id: "hf:ar-TN-HediNeural", provider: "huggingface", name: "Hedi", gender: "male", description: "العربية (تونس)" },
+        { id: "hf:ar-TN-ReemNeural", provider: "huggingface", name: "Reem", gender: "female", description: "العربية (تونس)" },
+        { id: "hf:ar-YE-MaryamNeural", provider: "huggingface", name: "Maryam", gender: "female", description: "العربية (اليمن)" },
+        { id: "hf:ar-YE-SalehNeural", provider: "huggingface", name: "Saleh", gender: "male", description: "العربية (اليمن)" },
+        { id: "hf:en-US-AnaNeural", provider: "huggingface", name: "Ana", gender: "female", description: "English (US)" },
+        { id: "hf:en-US-AndrewMultilingualNeural", provider: "huggingface", name: "Andrew Multilingual", gender: "male", description: "English (US)" },
+        { id: "hf:en-US-AndrewNeural", provider: "huggingface", name: "Andrew", gender: "male", description: "English (US)" },
+        { id: "hf:en-US-AriaNeural", provider: "huggingface", name: "Aria", gender: "female", description: "English (US)" },
+        { id: "hf:en-US-AvaMultilingualNeural", provider: "huggingface", name: "Ava Multilingual", gender: "female", description: "English (US)" },
+        { id: "hf:en-US-AvaNeural", provider: "huggingface", name: "Ava", gender: "female", description: "English (US)" },
+        { id: "hf:en-US-BrianMultilingualNeural", provider: "huggingface", name: "Brian Multilingual", gender: "male", description: "English (US)" },
+        { id: "hf:en-US-BrianNeural", provider: "huggingface", name: "Brian", gender: "male", description: "English (US)" },
+        { id: "hf:en-US-ChristopherNeural", provider: "huggingface", name: "Christopher", gender: "male", description: "English (US)" },
+        { id: "hf:en-US-EmmaMultilingualNeural", provider: "huggingface", name: "Emma Multilingual", gender: "female", description: "English (US)" },
+        { id: "hf:en-US-EmmaNeural", provider: "huggingface", name: "Emma", gender: "female", description: "English (US)" },
+        { id: "hf:en-US-EricNeural", provider: "huggingface", name: "Eric", gender: "male", description: "English (US)" },
+        { id: "hf:en-US-GuyNeural", provider: "huggingface", name: "Guy", gender: "male", description: "English (US)" },
+        { id: "hf:en-US-JennyNeural", provider: "huggingface", name: "Jenny", gender: "female", description: "English (US)" },
+        { id: "hf:en-US-MichelleNeural", provider: "huggingface", name: "Michelle", gender: "female", description: "English (US)" },
+        { id: "hf:en-US-RogerNeural", provider: "huggingface", name: "Roger", gender: "male", description: "English (US)" },
+        { id: "hf:en-US-SteffanNeural", provider: "huggingface", name: "Steffan", gender: "male", description: "English (US)" },
+      ];
 
       const geminiVoices = [
         { id: "Charon", provider: "gemini", name: "Charon", gender: "male", description: "رجل رزين وعميق ووقور" },
