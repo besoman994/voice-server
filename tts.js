@@ -150,43 +150,90 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
   throw new Error(lastGeminiError);
 }
 
-// تكييف نصوص المشاعر التعبيرية مع Gemini
+// ===== التعبيرات الصوتية البشرية =====
+// لكل وسم بين معقوفين مثل [laugh-long]: تعليمة أداء لـ Gemini، ونص بديل لـ ElevenLabs.
+// لإضافة تعبير جديد: أضف سطراً هنا، ثم أضف زراً له في التطبيق بالوسم نفسه.
+const REACTIONS = {
+  "laugh":         { gemini: "ضحكة طبيعية متوسطة قصيرة وصادقة", el: " ...ههه... " },
+  "laugh-short":   { gemini: "ضحكة قصيرة وخاطفة بنفَس واحد سريع", el: " ههه. " },
+  "laugh-long":    { gemini: "ضحكة طويلة متواصلة تعلو تدريجياً ثم تهدأ، بصوت ضحك حقيقي", el: " هههههههه... " },
+  "laugh-loud":    { gemini: "قهقهة عالية من القلب بصوت مرتفع وانطلاق كامل", el: " ههههه! " },
+  "laugh-nervous": { gemini: "ضحكة متوترة قصيرة فيها ارتباك وحرج", el: " هه.. هه.. " },
+  "laugh-evil":    { gemini: "ضحكة شريرة ساخرة بنبرة منخفضة وبطيئة", el: " هاهاهاها... " },
+  "giggle":        { gemini: "ضحكة خافتة مرحة متقطعة مثل القهقهة الخجولة", el: " هيهي... " },
+  "chuckle":       { gemini: "ضحكة مكتومة هادئة من الحلق بدون انفتاح كامل", el: " هه هه... " },
+  "whisper":       { gemini: "ابدأ من هنا بصوت هامس خافت جداً حتى نهاية الجملة", el: " ... " },
+  "sigh":          { gemini: "تنهيدة طبيعية بنفَس مسموع", el: " ...آه... " },
+  "sigh-relief":   { gemini: "تنهيدة ارتياح عميقة بزفير طويل مسترخٍ", el: " هووف... " },
+  "sigh-sad":      { gemini: "تنهيدة حزينة ثقيلة بصوت منكسر وبطيء", el: " آآآه... " },
+  "sigh-tired":    { gemini: "تنهيدة تعب وإرهاق بزفير متثاقل", el: " أوف... " },
+  "gasp":          { gemini: "شهقة مفاجئة سريعة من الدهشة أو الخوف", el: " ! " },
+  "breath":        { gemini: "نفَس عميق مسموع قبل المتابعة", el: " ... " },
+  "sniff":         { gemini: "شهيق قصير مسموع من الأنف", el: " ... " },
+  "cry":           { gemini: "بكاء خفيف بصوت متهدج ومخنوق", el: " ... " },
+  "sob":           { gemini: "نحيب متقطع مع شهقات وبكاء حقيقي", el: " ... " },
+  "hesitation":    { gemini: "تردد وتلعثم قصير مع وقفة تفكير", el: " أم.. " },
+  "hmm":           { gemini: "صوت تفكير هادئ بفم مغلق: همم", el: " همم... " },
+  "cough":         { gemini: "سعلة قصيرة", el: " ... " },
+  "clear-throat":  { gemini: "تنحنح قصير لجلاء الحلق", el: " ... " },
+  "yawn":          { gemini: "تثاؤب طويل بصوت مسموع", el: " ... " },
+  "hum":           { gemini: "دندنة قصيرة بلحن بسيط بدون كلمات", el: " ... " },
+};
+
+// أسماء قديمة أو بديلة تُحوَّل إلى الاسم الأساسي
+const REACTION_ALIASES = {
+  laughs: "laugh", whispers: "whisper", sighs: "sigh", cries: "cry", gasps: "gasp",
+  sobs: "sob", giggles: "giggle", chuckles: "chuckle", coughs: "cough", yawns: "yawn",
+  breathe: "breath", hesitate: "hesitation",
+};
+
+const REACTION_TAG_RE = /\[([a-z][a-z-]*)\]/gi;
+
+function findReaction(name) {
+  const key = String(name || "").toLowerCase();
+  return REACTIONS[REACTION_ALIASES[key] || key];
+}
+
+// يستبدل كل وسم بنص يحدده المحرك. الوسوم غير المعروفة تُحذف حتى لا تُقرأ بصوت عالٍ.
+export function replaceReactionTags(text, pick) {
+  return String(text || "")
+    .replace(REACTION_TAG_RE, (_, name) => {
+      const def = findReaction(name);
+      return def ? pick(def) : " ";
+    })
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+// Gemini: تعليمات أداء بين أقواس
 function buildGeminiExpressivePrompt(text, emotion) {
-  let prompt = text
-    .replace(/\[laughs?\]/gi, " (يضحك بخفة وعفوية) ")
-    .replace(/\[whispers?\]/gi, " (بصوت هامس وخافت جداً) ")
-    .replace(/\[sighs?\]/gi, " (يتنهد بارتياح أو حزن) ")
-    .replace(/\[gasp\]/gi, " (يأخذ شهقة مفاجئة من الدهشة) ")
-    .replace(/\[hesitation\]/gi, " أم.. يعني.. ")
-    .replace(/\[cries?\]/gi, " (بنبرة باكية متهدجة) ")
-    .replace(/\[breath\]/gi, " ... ");
+  const prompt = replaceReactionTags(text, (def) => ` (${def.gemini}) `);
+
+  const performanceRules =
+    "أنت ممثل صوتي بشري. ألقِ النص بأداء حيوي واقعي. " +
+    "أي عبارة بين قوسين هي تعليمة أداء وليست نصاً للقراءة: نفّذها كصوت بشري حقيقي في موضعها بالضبط " +
+    "(ضحك أو نفَس أو همس أو بكاء...) ولا تنطق كلمات التعليمة أبداً، ولا تحوّل الضحك إلى حروف مثل «ها ها». " +
+    "بعد كل تعبير تابع النص بنبرته الطبيعية، إلا إذا كانت التعليمة همساً فاستمر به حتى نهاية الجملة.";
 
   const directorNotes = emotion
-    ? `تقمص ببراعة مشاعر (${emotion}) بأداء بشري فائق الواقعية مع التجاوب التام مع أي ضحكات أو همسات أو علامات ترقيم تعبيرية داخل النص.`
-    : `ألقِ النص بأداء بشري حيوي واقعي مع التجاوب الطبيعي التام مع أي تعبيرات صوتية أو انفعالات موضوعة بين قوسين.`;
+    ? `تقمص ببراعة مشاعر (${emotion}) بأداء بشري فائق الواقعية. ${performanceRules}`
+    : performanceRules;
 
   return `[تعليمات الإخراج الصوتي: ${directorNotes}]\n\nالنص المُراد إلقاؤه:\n${prompt}`;
 }
 
-// تكييف نصوص المشاعر مع ElevenLabs
-function adaptReactionsForElevenLabs(text) {
-  return text
-    .replace(/\[laughs?\]/gi, " ...ههه... ")
-    .replace(/\[whispers?\]/gi, " ... ")
-    .replace(/\[sighs?\]/gi, " ...آه... ")
-    .replace(/\[gasp\]/gi, " ! ")
-    .replace(/\[hesitation\]/gi, " أم.. ")
-    .replace(/\[cries?\]/gi, " ... ")
-    .replace(/\[breath\]/gi, " ... ");
+// ElevenLabs وبقية المحركات: نص بديل يُنطق أو وقفة
+export function adaptReactionsForElevenLabs(text) {
+  return replaceReactionTags(text, (def) => def.el);
 }
 
 function getElevenLabsEmotionSettings(emotion, text) {
   const e = (emotion || "").toLowerCase();
   const t = (text || "").toLowerCase();
 
-  const hasWhisper = t.includes("[whisper") || e.includes("همس");
-  const hasLaugh = t.includes("[laugh") || e.includes("فرح") || e.includes("حماس");
-  const hasCry = t.includes("[crie") || t.includes("[cry") || e.includes("حزن");
+  const hasWhisper = /\[whisper/.test(t) || e.includes("همس");
+  const hasLaugh = /\[(laugh|giggle|chuckle)/.test(t) || e.includes("فرح") || e.includes("حماس");
+  const hasCry = /\[(cry|cries|sob)/.test(t) || e.includes("حزن");
 
   if (hasWhisper) {
     return { stability: 0.32, similarity_boost: 0.75, style: 0.70, use_speaker_boost: false };
