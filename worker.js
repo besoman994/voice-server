@@ -331,7 +331,7 @@ export default {
 3. أضف علامات الترقيم المناسبة (، . ؟ ! ...) لضبط وقفات التنفس ونبرة الصوت، ولا تحذف أي علامات تعبيرية مثل [laughs] أو [whispers].
 4. أعد النص المشكّل فقط بدون أي مقدمات أو شروحات أو علامات تنصيص.`;
 
-        const textModel = env.GEMINI_TEXT_MODEL || "gemini-2.5-flash-lite";
+        const textModel = env.GEMINI_TEXT_MODEL || "gemini-3.5-flash-lite";
         let lastErr = "تعذر تشكيل النص";
         for (const apiKey of serverGeminiKeys) {
           try {
