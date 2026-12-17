@@ -98,11 +98,12 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
   }
 
   const geminiPromptText = buildGeminiExpressivePrompt(cleanText, promptEmotion);
+  const ttsModel = (typeof envOrKey === "object" && envOrKey?.GEMINI_TTS_MODEL) || "gemini-3.1-flash-tts-preview";
 
   let lastGeminiError = "فشل التوليد عبر Gemini";
   for (const apiKey of geminiKeys) {
     try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${ttsModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
       const res = await fetch(endpoint, {
         method: "POST",
