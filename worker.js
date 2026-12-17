@@ -199,8 +199,8 @@ export default {
         JSON.stringify({
           elevenlabs: elevenVoices,
           elevenError,
-          bark: barkVoices,
-          expressive: expressiveAiVoices,
+          bark: [],
+          expressive: [],
           gemini: geminiVoices,
           huggingface: hfVoices,
         }),
