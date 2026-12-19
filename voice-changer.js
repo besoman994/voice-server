@@ -1,119 +1,156 @@
-import {
-  AppError,
-  callWithKeys,
-  classifyEleven,
-  classifyGemini,
-  getElevenKeys,
-  getGeminiKeys,
-  handleTextToSpeech,
-  providerError,
-  readElevenError,
-  readGeminiError,
-  withTimeout,
-} from "./tts.js";
+import { handleTextToSpeech } from "./tts.js";
 
-// تحويل الصوت:
-//  - صوت ElevenLabs  -> Speech-to-Speech الحقيقي (يحافظ على نبرتك وإيقاعك)
-//  - صوت Gemini       -> تفريغ النص من التسجيل ثم إعادة نطقه بالصوت المختار (إعادة نطق وليس تحويلاً)
-export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, styleInstruction, dialect, env }) {
+// تحويل الصوت (Speech-to-Speech): ElevenLabs + Gemini بدقة تفريغ عالية
+export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, styleInstruction, env }) {
   if (!audioBytes || audioBytes.byteLength === 0) {
-    throw new AppError("ملف الصوت المراد تحويله فارغ.", "bad_input", 400);
+    throw new Error("ملف الصوت المراد تحويله فارغ.");
   }
 
   const cleanMime = (mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
   const fileExt = extFromMime(cleanMime);
-  const voice = String(targetVoice || "Charon").trim();
 
-  // 1) ElevenLabs Speech-to-Speech
-  if (voice.startsWith("el:")) {
-    const rawVoiceId = voice.slice(3).trim();
-    if (!/^[A-Za-z0-9]{10,40}$/.test(rawVoiceId)) {
-      throw new AppError("معرّف صوت ElevenLabs غير صالح.", "bad_input", 400);
+  // 1. إذا كان الصوت المستهدف من ElevenLabs (يبدأ بـ el:) -> استخدام Speech-to-Speech الرسمي
+  if (targetVoice && targetVoice.startsWith("el:")) {
+    const rawVoiceId = targetVoice.slice(3).trim();
+    const elevenKeys = env?.ALL_ELEVEN_KEYS || [
+      ...(env?.ELEVENLABS_API_KEYS ? env.ELEVENLABS_API_KEYS.split(",") : []),
+      env?.ELEVENLABS_API_KEY,
+      env?.ELEVENLABS_API_KEY_2,
+      env?.ELEVENLABS_API_KEY_3,
+    ].map((k) => k && k.trim()).filter(Boolean);
+
+    if (elevenKeys.length === 0) {
+      throw new Error("لم يتم توفير مفتاح ElevenLabs API.");
     }
 
-    return callWithKeys("elevenlabs", getElevenKeys(env), (apiKey) =>
-      withTimeout(90_000, async (signal) => {
+    let lastElevenErr = "فشل تحويل الصوت عبر ElevenLabs";
+    for (const apiKey of elevenKeys) {
+      try {
         const formData = new FormData();
-        formData.append("audio", new Blob([audioBytes], { type: cleanMime }), `input.${fileExt}`);
+        formData.append(
+          "audio",
+          new Blob([audioBytes], { type: cleanMime }),
+          `input.${fileExt}`
+        );
         formData.append("model_id", "eleven_multilingual_sts_v2");
         formData.append("remove_background_noise", "true");
         formData.append(
           "voice_settings",
-          JSON.stringify({ stability: 0.5, similarity_boost: 0.85, use_speaker_boost: true })
+          JSON.stringify({
+            stability: 0.5,
+            similarity_boost: 0.85,
+            use_speaker_boost: true,
+          })
         );
 
-        const res = await fetch(`https://api.elevenlabs.io/v1/speech-to-speech/${encodeURIComponent(rawVoiceId)}`, {
-          method: "POST",
-          signal,
-          headers: { "xi-api-key": apiKey, Accept: "audio/mpeg" },
-          body: formData,
-        });
-        if (!res.ok) {
-          const info = await readElevenError(res);
-          throw providerError(classifyEleven(info), info.message || info.code, "ElevenLabs");
+        const res = await fetch(
+          `https://api.elevenlabs.io/v1/speech-to-speech/${encodeURIComponent(rawVoiceId)}`,
+          {
+            method: "POST",
+            headers: {
+              "xi-api-key": apiKey,
+              "Accept": "audio/mpeg",
+            },
+            body: formData,
+          }
+        );
+
+        if (res.ok) {
+          return await res.arrayBuffer();
         }
-        return await res.arrayBuffer();
-      })
-    );
+
+        const errText = await res.text().catch(() => "");
+        let errDetail = "";
+        try {
+          const parsed = JSON.parse(errText);
+          errDetail = parsed?.detail?.message || parsed?.detail || parsed?.message || "";
+        } catch (_) {
+          errDetail = errText;
+        }
+        lastElevenErr = errDetail
+          ? `خطأ ElevenLabs Speech-to-Speech (${res.status}): ${errDetail}`
+          : `خطأ ElevenLabs Speech-to-Speech (${res.status})`;
+      } catch (e) {
+        lastElevenErr = e.message;
+      }
+    }
+    throw new Error(lastElevenErr);
   }
 
-  // 2) Gemini: تفريغ ثم إعادة نطق
-  const geminiKeys = getGeminiKeys(env);
+  // 2. إذا كان الصوت المستهدف من Gemini:
+  // تفريغ الصوت حرفياً كما نُطق بدون تصحيح أو تغيير للتذكير/التأنيث ثم توليده بالصوت المستهدف
+  const geminiKeys = env?.ALL_GEMINI_KEYS || [
+    ...(env?.GEMINI_API_KEYS ? env.GEMINI_API_KEYS.split(",") : []),
+    env?.GEMINI_API_KEY,
+  ].map((k) => k && k.trim()).filter(Boolean);
+
+  if (geminiKeys.length === 0) {
+    throw new Error("لم يتم ضبط متغير GEMINI_API_KEYS في السيرفر.");
+  }
+
   const audioBase64 = arrayBufferToBase64(audioBytes);
   const textModel = env?.GEMINI_TEXT_MODEL || "gemini-3.5-flash-lite";
+  let transcribedText = "";
+  const detectedTone = styleInstruction || "";
+  let lastGeminiErr = "تعذر تحليل الصوت عبر Gemini";
 
-  const transcribed = await callWithKeys("gemini", geminiKeys, (apiKey) =>
-    withTimeout(60_000, async (signal) => {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(textModel)}:generateContent`,
-        {
-          method: "POST",
-          signal,
-          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { inlineData: { mimeType: cleanMime, data: audioBase64 } },
-                  {
-                    text: "استمع إلى هذا التسجيل الصوتي واكتب النص المنطوق حرفياً بالضبط بدون أي مقدمات أو شروحات إضافية.",
+  const transcribePrompt = `استمع بدقة شديدة إلى التسجيل الصوتي واكتب الكلام المنطوق حرفياً بالضبط.
+قواعد صارمة إلزامية:
+1. ممنوع تصحيح القواعد أو تغيير التذكير والتأنيث أبداً؛ إذا نطق المتحدث "أنا آسفة" بالتاء المربوطة فاكتبها "أنا آسفة" تماماً حتى لو كان صوت المتحدث رجلاً، وإذا نطق "أنا آسف" فاكتبها "أنا آسف".
+2. اكتب الكلمات العامية والمحكية كما سُمعت بالضبط ولا تحوّلها إلى فصحى ولا تبدّل أي كلمة بأخرى.
+3. أعد النص المنطوق فقط بدون أي مقدمات أو شروحات أو علامات تنصيص.`;
+
+  for (const apiKey of geminiKeys) {
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${textModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: cleanMime,
+                    data: audioBase64,
                   },
-                ],
-              },
-            ],
-            generationConfig: { temperature: 0 },
-          }),
-        }
-      );
+                },
+                {
+                  text: transcribePrompt,
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.0,
+          },
+        }),
+      });
 
       if (!res.ok) {
-        const err = await readGeminiError(res);
-        const kind = classifyGemini(err);
-        if (kind === "bad_input" && /mime|unsupported|audio|format/i.test(err.message)) {
-          throw new AppError(
-            "صيغة التسجيل غير مدعومة. جرّب ملف WAV أو MP3.",
-            "bad_input",
-            400,
-            `Gemini: ${err.message}`.slice(0, 300)
-          );
-        }
-        throw providerError(kind, err.message || err.apiStatus, "Gemini");
+        const errData = await res.json().catch(() => ({}));
+        lastGeminiErr = errData.error?.message || `خطأ Gemini (${res.status})`;
+        continue;
       }
 
       const data = await res.json();
-      const parts = data?.candidates?.[0]?.content?.parts || [];
-      const textOut = parts
-        .map((p) => (typeof p?.text === "string" ? p.text : ""))
-        .join("")
-        .trim();
-      if (!textOut) {
-        throw providerError("busy", "لم يتم التعرف على كلام في التسجيل.", "Gemini");
+      const textOut = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (textOut && textOut.trim()) {
+        transcribedText = textOut.trim();
+        break;
       }
-      return textOut;
-    })
-  );
+    } catch (err) {
+      lastGeminiErr = err.message;
+    }
+  }
 
-  return handleTextToSpeech(transcribed, voice, styleInstruction || "", env, { dialect });
+  if (!transcribedText) {
+    throw new Error(lastGeminiErr);
+  }
+
+  return await handleTextToSpeech(transcribedText, targetVoice, detectedTone, env);
 }
 
 function extFromMime(mime) {
