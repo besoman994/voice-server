@@ -1,140 +1,180 @@
-import { adaptReactionsForElevenLabs, getElevenLabsEmotionSettings } from "./tts.js";
+import {
+  AppError,
+  adaptReactionsForElevenLabs,
+  classifyEleven,
+  getElevenKeys,
+  getElevenLabsEmotionSettings,
+  getMaxTextChars,
+  providerError,
+  readElevenError,
+  splitKeys,
+  withTimeout,
+} from "./tts.js";
 
-// استنساخ الصوت الفعلي عبر ElevenLabs Instant Voice Cloning + بديل Zero-Shot متعدد اللغات يدعم العربية
+// استنساخ الصوت:
+//  1) ElevenLabs Instant Voice Cloning (يحتاج غالباً باقة مدفوعة)
+//  2) بديل مجاني تجريبي: Chatterbox Multilingual على Hugging Face (قد يتوقف أو يتغير)
+
+// مفاتيح ثبت أنها لا تدعم الاستنساخ الفوري (باقة مجانية مثلاً): نتجاوزها لفترة بدل تكرار الفشل
+const ivcBlocked = new Map();
+const keyTag = (k) => `${k.length}:${k.slice(-8)}`;
+
 export async function handleVoiceClone({ sourceBytes, sourceMime, refBytes, refMime, textToSpeak, env }) {
   if (!refBytes || refBytes.byteLength === 0) {
-    throw new Error("العينة الصوتية المرجعية فارغة.");
+    throw new AppError("العينة الصوتية المرجعية فارغة.", "bad_input", 400);
   }
 
-  const elevenKeys = env?.ALL_ELEVEN_KEYS || [
-    ...(env?.ELEVENLABS_API_KEYS ? env.ELEVENLABS_API_KEYS.split(",") : []),
-    env?.ELEVENLABS_API_KEY,
-    env?.ELEVENLABS_API_KEY_2,
-    env?.ELEVENLABS_API_KEY_3,
-  ].map((k) => k && k.trim()).filter(Boolean);
-
-  const hfToken = env?.HF_TOKEN || null;
+  const text = String(textToSpeak || "").trim();
+  const maxChars = getMaxTextChars(env);
+  if (text.length > maxChars) {
+    throw new AppError(`النص طويل جداً. الحد الأقصى ${maxChars} حرفاً.`, "too_large", 413);
+  }
 
   const cleanRefMime = (refMime || "audio/webm").split(";")[0].trim() || "audio/webm";
   const refExt = extFromMime(cleanRefMime);
   const cleanSourceMime = (sourceMime || "audio/webm").split(";")[0].trim() || "audio/webm";
   const sourceExt = extFromMime(cleanSourceMime);
 
+  const now = Date.now();
+  const elevenKeys = getElevenKeys(env).filter((k) => (ivcBlocked.get(keyTag(k)) || 0) <= now);
+
   let lastElevenErr = "";
 
   for (const apiKey of elevenKeys) {
     let createdVoiceId = null;
     try {
-      const addForm = new FormData();
-      addForm.append("name", `SyllaClone_${Date.now()}`);
-      addForm.append("description", "Temporary instant voice clone");
-      addForm.append("remove_background_noise", "true");
-      addForm.append(
-        "files",
-        new Blob([refBytes], { type: cleanRefMime }),
-        `reference_sample.${refExt}`
-      );
+      const addInfo = await withTimeout(60_000, async (signal) => {
+        const addForm = new FormData();
+        addForm.append("name", `SyllaClone_${Date.now()}`);
+        addForm.append("description", "Temporary instant voice clone");
+        addForm.append("remove_background_noise", "true");
+        addForm.append("files", new Blob([refBytes], { type: cleanRefMime }), `reference_sample.${refExt}`);
 
-      const addRes = await fetch("https://api.elevenlabs.io/v1/voices/add", {
-        method: "POST",
-        headers: { "xi-api-key": apiKey },
-        body: addForm,
+        const addRes = await fetch("https://api.elevenlabs.io/v1/voices/add", {
+          method: "POST",
+          signal,
+          headers: { "xi-api-key": apiKey },
+          body: addForm,
+        });
+        if (!addRes.ok) return { ok: false, info: await readElevenError(addRes) };
+        const data = await addRes.json().catch(() => ({}));
+        return { ok: true, voiceId: data?.voice_id || null };
       });
 
-      if (!addRes.ok) {
-        const errBody = await addRes.text().catch(() => "");
-        lastElevenErr = `(${addRes.status}) ${errBody}`.trim();
+      if (!addInfo.ok) {
+        const info = addInfo.info;
+        const kind = classifyEleven(info);
+        lastElevenErr = `(${info.status}) ${info.message || info.code}`.trim();
+        const planProblem =
+          /instant_voice_cloning|subscription|upgrade|plan|payment/i.test(`${info.code} ${info.message}`) ||
+          info.status === 402;
+        if (planProblem || kind === "bad_key") {
+          ivcBlocked.set(keyTag(apiKey), Date.now() + 30 * 60_000);
+        } else if (kind === "quota") {
+          ivcBlocked.set(keyTag(apiKey), Date.now() + 10 * 60_000);
+        } else if (kind === "bad_input") {
+          break; // العينة نفسها مرفوضة: لا فائدة من تجربة مفاتيح أخرى
+        }
         continue;
       }
 
-      const addData = await addRes.json();
-      createdVoiceId = addData.voice_id;
-      if (!createdVoiceId) {
-        continue;
-      }
+      createdVoiceId = addInfo.voiceId;
+      if (!createdVoiceId) continue;
 
-      if (textToSpeak && textToSpeak.trim()) {
-        const ttsRes = await fetch(
-          `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(createdVoiceId)}`,
-          {
-            method: "POST",
-            headers: {
-              "xi-api-key": apiKey,
-              "Content-Type": "application/json",
-              "Accept": "audio/mpeg",
-            },
-            body: JSON.stringify({
-              text: adaptReactionsForElevenLabs(textToSpeak),
-              model_id: "eleven_multilingual_v2",
-              voice_settings: {
-                ...getElevenLabsEmotionSettings("", textToSpeak),
-                similarity_boost: 0.92,
-              },
-            }),
+      if (text) {
+        const out = await withTimeout(60_000, async (signal) => {
+          const ttsRes = await fetch(
+            `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(createdVoiceId)}`,
+            {
+              method: "POST",
+              signal,
+              headers: { "xi-api-key": apiKey, "Content-Type": "application/json", Accept: "audio/mpeg" },
+              body: JSON.stringify({
+                text: adaptReactionsForElevenLabs(text),
+                model_id: "eleven_multilingual_v2",
+                voice_settings: { ...getElevenLabsEmotionSettings("", text), similarity_boost: 0.92 },
+              }),
+            }
+          );
+          if (!ttsRes.ok) {
+            const info = await readElevenError(ttsRes);
+            lastElevenErr = `خطأ التوليد (${info.status}) ${info.message}`.trim();
+            return null;
           }
-        );
-
-        if (ttsRes.ok) {
           return await ttsRes.arrayBuffer();
-        }
-        lastElevenErr = `خطأ التوليد (${ttsRes.status})`;
+        });
+        if (out) return out;
       } else if (sourceBytes && sourceBytes.byteLength > 0) {
-        const stsForm = new FormData();
-        stsForm.append(
-          "audio",
-          new Blob([sourceBytes], { type: cleanSourceMime }),
-          `source.${sourceExt}`
-        );
-        stsForm.append("model_id", "eleven_multilingual_sts_v2");
-        stsForm.append("remove_background_noise", "true");
-        stsForm.append(
-          "voice_settings",
-          JSON.stringify({ stability: 0.45, similarity_boost: 0.92, use_speaker_boost: true })
-        );
-
-        const stsRes = await fetch(
-          `https://api.elevenlabs.io/v1/speech-to-speech/${encodeURIComponent(createdVoiceId)}`,
-          {
-            method: "POST",
-            headers: { "xi-api-key": apiKey, "Accept": "audio/mpeg" },
-            body: stsForm,
+        const out = await withTimeout(90_000, async (signal) => {
+          const stsForm = new FormData();
+          stsForm.append("audio", new Blob([sourceBytes], { type: cleanSourceMime }), `source.${sourceExt}`);
+          stsForm.append("model_id", "eleven_multilingual_sts_v2");
+          stsForm.append("remove_background_noise", "true");
+          stsForm.append(
+            "voice_settings",
+            JSON.stringify({ stability: 0.45, similarity_boost: 0.92, use_speaker_boost: true })
+          );
+          const stsRes = await fetch(
+            `https://api.elevenlabs.io/v1/speech-to-speech/${encodeURIComponent(createdVoiceId)}`,
+            { method: "POST", signal, headers: { "xi-api-key": apiKey, Accept: "audio/mpeg" }, body: stsForm }
+          );
+          if (!stsRes.ok) {
+            const info = await readElevenError(stsRes);
+            lastElevenErr = `خطأ التحويل (${info.status}) ${info.message}`.trim();
+            return null;
           }
-        );
-
-        if (stsRes.ok) {
           return await stsRes.arrayBuffer();
-        }
-        lastElevenErr = `خطأ التحويل (${stsRes.status})`;
+        });
+        if (out) return out;
       }
     } catch (e) {
-      lastElevenErr = e.message;
+      lastElevenErr = e?.isTimeout ? "انتهت مهلة ElevenLabs" : e?.message || String(e);
     } finally {
       if (createdVoiceId) {
         try {
-          await fetch(`https://api.elevenlabs.io/v1/voices/${encodeURIComponent(createdVoiceId)}`, {
-            method: "DELETE",
-            headers: { "xi-api-key": apiKey },
-          });
+          await withTimeout(15_000, (signal) =>
+            fetch(`https://api.elevenlabs.io/v1/voices/${encodeURIComponent(createdVoiceId)}`, {
+              method: "DELETE",
+              signal,
+              headers: { "xi-api-key": apiKey },
+            })
+          );
         } catch (_) {}
       }
     }
   }
 
-  const finalText = adaptReactionsForElevenLabs(textToSpeak || "");
+  const finalText = adaptReactionsForElevenLabs(text);
   if (!finalText) {
-    throw new Error(
-      `لاستنساخ الصوت مجاناً بدون باقة ElevenLabs مدفوعة، يرجى كتابة النص المراد نطقه بالصوت المستنسخ.${
+    throw new AppError(
+      `لاستنساخ الصوت بدون باقة ElevenLabs مدفوعة، يرجى كتابة النص المراد نطقه بالصوت المستنسخ.${
         lastElevenErr ? ` (تفاصيل ElevenLabs: ${lastElevenErr})` : ""
-      }`
+      }`,
+      "bad_input",
+      400
     );
   }
 
-  return await cloneViaHuggingFaceZeroShot(refBytes, cleanRefMime, refExt, finalText, hfToken);
+  const hfToken = splitKeys(env?.HF_TOKENS)[0] || splitKeys(env?.HF_TOKEN)[0] || null;
+  try {
+    return await cloneViaHuggingFaceZeroShot(refBytes, cleanRefMime, refExt, finalText, hfToken);
+  } catch (e) {
+    if (e instanceof AppError) throw e;
+    if (e?.isTimeout) throw providerError("timeout", "انتهت مهلة خدمة الاستنساخ المجانية", "Chatterbox");
+    throw new AppError(
+      "خدمة الاستنساخ المجانية (تجريبية) غير متاحة حالياً. حاول لاحقاً.",
+      "busy",
+      503,
+      String(e?.message || e).slice(0, 300)
+    );
+  }
 }
 
 async function discoverGradioEndpoint(spaceUrl, authHeaders) {
   try {
-    const infoRes = await fetch(`${spaceUrl}/gradio_api/info`, { headers: authHeaders });
+    const infoRes = await withTimeout(20_000, (signal) =>
+      fetch(`${spaceUrl}/gradio_api/info`, { headers: authHeaders, signal })
+    );
     if (!infoRes.ok) return null;
     const info = await infoRes.json().catch(() => null);
     const named = info?.named_endpoints;
@@ -146,13 +186,10 @@ async function discoverGradioEndpoint(spaceUrl, authHeaders) {
       const hasFile = params.some((p) =>
         /audio|file|blob/i.test(String(p?.component || p?.type?.type || p?.parameter_name || ""))
       );
-      const hasText = params.some((p) =>
-        /text|str/i.test(String(p?.component || p?.type?.type || p?.parameter_name || ""))
-      );
+      const hasText = params.some((p) => /text|str/i.test(String(p?.component || p?.type?.type || p?.parameter_name || "")));
       return hasFile && hasText;
     };
 
-    // الأولوية للدالة التي اسمها يدل على التوليد وليس تغيير اللغة أو الأمثلة
     const match =
       entries.find(([name, def]) => /generate|tts|synth|infer|predict/i.test(name) && isTtsEndpoint([name, def])) ||
       entries.find(isTtsEndpoint) ||
@@ -184,32 +221,58 @@ function pickLanguageOption(param, isArabic) {
   return targetCode;
 }
 
+// مطابقة مدخلات الدالة: الأولوية لنوع المكوّن (Audio/File) وليس للاسم
+export function buildGradioPayload(parameters, { fileDataObj, textToSpeak, isArabic }) {
+  const comp = (p) => String(p?.component || "").toLowerCase();
+  const name = (p) => String(p?.parameter_name || p?.label || "").toLowerCase();
+
+  let audioIdx = parameters.findIndex((p) => /audio|file/.test(comp(p)));
+  if (audioIdx < 0) {
+    audioIdx = parameters.findIndex((p) => /(ref|prompt|voice).*(audio|wav)|(audio|wav).*(ref|prompt)/.test(name(p)));
+  }
+  const langIdx = parameters.findIndex((p, i) => i !== audioIdx && name(p).includes("lang"));
+  let textIdx = parameters.findIndex(
+    (p, i) => i !== audioIdx && i !== langIdx && (/textbox|text/.test(comp(p)) || name(p).includes("text"))
+  );
+  if (textIdx < 0) {
+    textIdx = parameters.findIndex(
+      (p, i) => i !== audioIdx && i !== langIdx && String(p?.type?.type || "").toLowerCase() === "string"
+    );
+  }
+
+  if (audioIdx < 0 || textIdx < 0) {
+    const names = parameters.map((p) => `${p?.parameter_name || p?.label}(${p?.component})`).join(", ");
+    throw new Error(`تعذر مطابقة مدخلات الاستنساخ: [${names}]`);
+  }
+
+  return parameters.map((p, i) => {
+    if (i === audioIdx) return fileDataObj;
+    if (i === langIdx) return pickLanguageOption(p, isArabic);
+    if (i === textIdx) return textToSpeak;
+    return p?.parameter_has_default ? p.parameter_default : null;
+  });
+}
+
 async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpeak, hfToken) {
-  const authHeaders = hfToken ? { "Authorization": `Bearer ${hfToken}` } : {};
+  const authHeaders = hfToken ? { Authorization: `Bearer ${hfToken}` } : {};
   const spaceUrl = "https://resembleai-chatterbox-multilingual-tts.hf.space";
   const fileName = `ref_voice.${refExt}`;
   const isArabic = /[\u0600-\u06FF]/.test(textToSpeak);
 
-  const uploadForm = new FormData();
-  uploadForm.append("files", new Blob([refBytes], { type: refMime }), fileName);
-
-  const upRes = await fetch(`${spaceUrl}/gradio_api/upload`, {
-    method: "POST",
-    headers: authHeaders,
-    body: uploadForm,
+  const upRes = await withTimeout(60_000, (signal) => {
+    const uploadForm = new FormData();
+    uploadForm.append("files", new Blob([refBytes], { type: refMime }), fileName);
+    return fetch(`${spaceUrl}/gradio_api/upload`, { method: "POST", headers: authHeaders, body: uploadForm, signal });
   });
 
   if (!upRes.ok) {
     const upErr = await upRes.text().catch(() => "");
-    throw new Error(
-      `سيرفر الاستنساخ متعدد اللغات مشغول حالياً (${upRes.status}) ${upErr ? `- ${upErr}` : ""}`
-    );
+    throw new Error(`سيرفر الاستنساخ مشغول حالياً (${upRes.status}) ${upErr ? `- ${upErr.slice(0, 120)}` : ""}`);
   }
 
   const uploadedPaths = await upRes.json().catch(() => []);
   const firstItem = Array.isArray(uploadedPaths) ? uploadedPaths[0] : null;
   const serverFilePath = typeof firstItem === "string" ? firstItem : firstItem?.path || null;
-
   if (!serverFilePath) {
     throw new Error("تعذر رفع العينة الصوتية لسيرفر الاستنساخ.");
   }
@@ -223,98 +286,63 @@ async function cloneViaHuggingFaceZeroShot(refBytes, refMime, refExt, textToSpea
 
   const discovered = await discoverGradioEndpoint(spaceUrl, authHeaders);
   const apiName = discovered?.apiName || "generate_tts_audio";
-  let payloadData;
+  const payloadData =
+    discovered && discovered.parameters.length > 0
+      ? buildGradioPayload(discovered.parameters, { fileDataObj, textToSpeak, isArabic })
+      : [textToSpeak, isArabic ? "ar" : "en", fileDataObj, 0.5, 0.8, 0, 0.5];
 
-  if (discovered && discovered.parameters.length > 0) {
-    let textSet = false;
-    let audioSet = false;
-    let langSet = false;
-    payloadData = discovered.parameters.map((p) => {
-      const comp = String(p?.component || "").toLowerCase();
-      const name = String(p?.parameter_name || p?.label || "").toLowerCase();
-      const type = String(p?.type?.type || "").toLowerCase();
-
-      if (!audioSet && (comp.includes("audio") || comp.includes("file") || name.includes("audio") || name.includes("ref") || name.includes("prompt"))) {
-        audioSet = true;
-        return fileDataObj;
-      }
-      if (!langSet && (name.includes("lang") || comp.includes("dropdown"))) {
-        langSet = true;
-        return pickLanguageOption(p, isArabic);
-      }
-      if (!textSet && (comp.includes("text") || comp.includes("textbox") || type === "string" || name.includes("text"))) {
-        textSet = true;
-        return textToSpeak;
-      }
-      return p?.parameter_has_default ? p.parameter_default : null;
-    });
-
-    if (!textSet || !audioSet) {
-      const paramNames = discovered.parameters.map((p) => `${p?.parameter_name || p?.label}(${p?.component})`).join(", ");
-      throw new Error(`تعذر مطابقة مدخلات الاستنساخ على الدالة (${apiName}): [${paramNames}]`);
-    }
-  } else {
-    payloadData = [textToSpeak, isArabic ? "ar" : "en", fileDataObj, 0.5, 0.8, 0, 0.5];
-  }
-
-  const initRes = await fetch(`${spaceUrl}/gradio_api/call/${apiName}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders },
-    body: JSON.stringify({ data: payloadData }),
-  });
-
+  const initRes = await withTimeout(30_000, (signal) =>
+    fetch(`${spaceUrl}/gradio_api/call/${apiName}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders },
+      body: JSON.stringify({ data: payloadData }),
+      signal,
+    })
+  );
   if (!initRes.ok) {
     const initErr = await initRes.text().catch(() => "");
-    throw new Error(
-      `تعذر بدء معالجة الاستنساخ الصوتي على السيرفر (${initRes.status}): ${initErr || "السيرفر المجاني متوقف أو تغيرت إعداداته"}`
-    );
+    throw new Error(`تعذر بدء الاستنساخ (${initRes.status}): ${initErr.slice(0, 150) || "الخدمة المجانية متوقفة أو تغيرت"}`);
   }
 
   const initData = await initRes.json().catch(() => ({}));
-  const event_id = initData?.event_id;
-  if (!event_id) {
-    throw new Error("لم يستجب سيرفر الاستنساخ المجاني برقم جلسة صالح.");
+  const eventId = initData?.event_id;
+  if (!eventId) {
+    throw new Error("لم تستجب الخدمة المجانية برقم جلسة صالح.");
   }
 
-  const resultRes = await fetch(`${spaceUrl}/gradio_api/call/${apiName}/${event_id}`, {
-    headers: authHeaders,
+  const streamText = await withTimeout(150_000, async (signal) => {
+    const resultRes = await fetch(`${spaceUrl}/gradio_api/call/${apiName}/${eventId}`, { headers: authHeaders, signal });
+    if (!resultRes.ok) {
+      const resErr = await resultRes.text().catch(() => "");
+      throw new Error(`تعذر استلام نتيجة الاستنساخ (${resultRes.status}): ${resErr.slice(0, 150)}`);
+    }
+    return await resultRes.text();
   });
 
-  if (!resultRes.ok) {
-    const resErr = await resultRes.text().catch(() => "");
-    throw new Error(`تعذر استلام نتيجة الاستنساخ الصوتي (${resultRes.status}): ${resErr}`);
-  }
-
-  const streamText = await resultRes.text();
   if (streamText.includes("event: error")) {
-    throw new Error(`حدث خطأ داخل سيرفر الاستنساخ المجاني: ${streamText.slice(0, 200)}`);
+    throw new Error(`حدث خطأ داخل خدمة الاستنساخ المجانية: ${streamText.slice(0, 200)}`);
   }
 
   for (const line of streamText.split("\n")) {
-    if (line.startsWith("data: ")) {
-      try {
-        const parsed = JSON.parse(line.slice(6));
-        if (Array.isArray(parsed) && parsed[0]) {
-          const item = parsed[0];
-          const rawUrl =
-            typeof item === "string"
-              ? item
-              : item.url || (item.path ? `/gradio_api/file=${item.path}` : null);
-          if (rawUrl) {
-            const fullUrl = rawUrl.startsWith("http")
-              ? rawUrl
-              : `${spaceUrl}${rawUrl.startsWith("/") ? rawUrl : "/" + rawUrl}`;
-            const audioRes = await fetch(fullUrl, { headers: authHeaders });
-            if (audioRes.ok) {
-              return await audioRes.arrayBuffer();
-            }
-          }
-        }
-      } catch (_) {}
+    if (!line.startsWith("data: ")) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(line.slice(6));
+    } catch (_) {
+      continue;
+    }
+    const item = Array.isArray(parsed) ? parsed[0] : null;
+    if (!item) continue;
+    const rawUrl = typeof item === "string" ? item : item.url || (item.path ? `/gradio_api/file=${item.path}` : null);
+    if (!rawUrl) continue;
+    const fullUrl = rawUrl.startsWith("http") ? rawUrl : `${spaceUrl}${rawUrl.startsWith("/") ? rawUrl : "/" + rawUrl}`;
+    const audioRes = await withTimeout(60_000, (signal) => fetch(fullUrl, { headers: authHeaders, signal }));
+    if (audioRes.ok) {
+      return await audioRes.arrayBuffer();
     }
   }
 
-  throw new Error("انتهت مهلة الاستنساخ الصوتي المجاني، يرجى المحاولة مرة أخرى.");
+  throw new Error("انتهت مهلة الاستنساخ المجاني، حاول مرة أخرى.");
 }
 
 function extFromMime(mime) {
