@@ -1,4 +1,132 @@
 // تحويل النص إلى صوت بتعبيرات ووقفات بشرية حقيقية - بدون نطق أي وسوم أو تعليمات نهائياً
+
+export function splitKeys(value) {
+  if (!value) return [];
+  if (Array.isArray(value)) {
+    return value.map((k) => String(k || "").trim()).filter(Boolean);
+  }
+  return String(value)
+    .split(/[\s,;]+/)
+    .map((k) => k.trim())
+    .filter(Boolean);
+}
+
+export function getElevenKeys(env) {
+  if (!env || typeof env !== "object") return [];
+  if (Array.isArray(env.ALL_ELEVEN_KEYS) && env.ALL_ELEVEN_KEYS.length > 0) {
+    return [...new Set(env.ALL_ELEVEN_KEYS.map((k) => String(k || "").trim()).filter(Boolean))];
+  }
+  return [
+    ...new Set([
+      ...splitKeys(env.ELEVENLABS_API_KEYS),
+      ...splitKeys(env.ELEVENLABS_API_KEY),
+      ...splitKeys(env.ELEVENLABS_API_KEY_2),
+      ...splitKeys(env.ELEVENLABS_API_KEY_3),
+    ]),
+  ];
+}
+
+export function getMaxTextChars(env) {
+  const n = Number(env?.MAX_TEXT_CHARS);
+  return Number.isFinite(n) && n > 0 ? n : 5000;
+}
+
+export class AppError extends Error {
+  constructor(message, code = "error", status = 500, details = "") {
+    super(message);
+    this.name = "AppError";
+    this.code = code;
+    this.status = status;
+    this.details = details;
+  }
+}
+
+export function providerError(code, message, provider = "") {
+  const statusMap = {
+    bad_input: 400,
+    bad_key: 401,
+    quota: 402,
+    too_large: 413,
+    rate_limit: 429,
+    busy: 503,
+    timeout: 504,
+  };
+  const status = statusMap[code] || 502;
+  const details = provider ? `Provider: ${provider}` : "";
+  return new AppError(message, code, status, details);
+}
+
+export async function withTimeout(ms, fn) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, ms);
+
+  try {
+    return await fn(controller.signal);
+  } catch (err) {
+    if (timedOut || err?.name === "AbortError") {
+      const timeoutErr = new Error(`انتهت المهلة بعد ${Math.round(ms / 1000)} ثانية`);
+      timeoutErr.isTimeout = true;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function readElevenError(res) {
+  const status = res?.status || 500;
+  const raw = await res.text().catch(() => "");
+  let code = "";
+  let message = "";
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed?.detail && typeof parsed.detail === "object") {
+      code = String(parsed.detail.status || parsed.detail.code || "");
+      message = String(parsed.detail.message || "");
+    } else if (typeof parsed?.detail === "string") {
+      message = parsed.detail;
+    } else {
+      code = String(parsed?.code || parsed?.error?.code || "");
+      message = String(parsed?.message || parsed?.error?.message || "");
+    }
+  } catch (_) {
+    message = raw;
+  }
+  return {
+    status,
+    code: code.trim(),
+    message: (message || raw || `HTTP ${status}`).trim().slice(0, 300),
+  };
+}
+
+export function classifyEleven(info) {
+  const status = Number(info?.status || 0);
+  const text = `${info?.code || ""} ${info?.message || ""}`.toLowerCase();
+  if (status === 401 || /invalid_api_key|unauthorized|unauthenticated/.test(text)) {
+    return "bad_key";
+  }
+  if (
+    status === 402 ||
+    status === 429 ||
+    /quota|credit|limit|exceeded|insufficient|payment|subscription/.test(text)
+  ) {
+    return "quota";
+  }
+  if (
+    status === 400 ||
+    status === 422 ||
+    /invalid|corrupt|too_short|too_long|unsupported|bad_input/.test(text)
+  ) {
+    return "bad_input";
+  }
+  return "provider_error";
+}
+
 export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey) {
   const cleanRawText = (text || "").trim();
   if (!cleanRawText) {
@@ -15,12 +143,7 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
   // 1. إذا كان الصوت المختار من ElevenLabs (el:)
   if (voiceName && voiceName.startsWith("el:")) {
     const rawVoiceId = voiceName.slice(3).trim();
-    const elevenKeys = envOrKey?.ALL_ELEVEN_KEYS || [
-      ...(envOrKey?.ELEVENLABS_API_KEYS ? envOrKey.ELEVENLABS_API_KEYS.split(",") : []),
-      envOrKey?.ELEVENLABS_API_KEY,
-      envOrKey?.ELEVENLABS_API_KEY_2,
-      envOrKey?.ELEVENLABS_API_KEY_3,
-    ].map((k) => k && k.trim()).filter(Boolean);
+    const elevenKeys = getElevenKeys(envOrKey);
 
     if (elevenKeys.length === 0) {
       throw new Error("لم يتم توفير مفتاح ElevenLabs API.");
@@ -54,16 +177,9 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
           return await res.arrayBuffer();
         }
 
-        const errText = await res.text().catch(() => "");
-        let errDetail = "";
-        try {
-          const parsed = JSON.parse(errText);
-          errDetail = parsed?.detail?.message || parsed?.detail || parsed?.message || "";
-        } catch (_) {
-          errDetail = errText;
-        }
-        lastElevenErr = errDetail
-          ? `خطأ ElevenLabs (${res.status}): ${errDetail}`
+        const info = await readElevenError(res);
+        lastElevenErr = info.message
+          ? `خطأ ElevenLabs (${res.status}): ${info.message}`
           : `خطأ ElevenLabs (${res.status})`;
       } catch (e) {
         lastElevenErr = e.message;
@@ -73,12 +189,11 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
   }
 
   // 2. أصوات Gemini الرسمية
-  const geminiKeys = typeof envOrKey === "string"
-    ? [envOrKey]
-    : (envOrKey?.ALL_GEMINI_KEYS || [
-        ...(envOrKey?.GEMINI_API_KEYS ? envOrKey.GEMINI_API_KEYS.split(",") : []),
-        envOrKey?.GEMINI_API_KEY,
-      ].map((k) => k && k.trim()).filter(Boolean));
+  const geminiKeys =
+    typeof envOrKey === "string"
+      ? [envOrKey]
+      : envOrKey?.ALL_GEMINI_KEYS ||
+        [...splitKeys(envOrKey?.GEMINI_API_KEYS), ...splitKeys(envOrKey?.GEMINI_API_KEY)];
 
   if (geminiKeys.length === 0) {
     throw new Error("لم يتم ضبط متغير GEMINI_API_KEYS في السيرفر.");
@@ -86,7 +201,9 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
 
   // تنظيف النص 100% مع تحويل الوقفات والتعبيرات إلى علامات ترقيم ونبرات طبيعية
   const cleanSpokenText = convertTagsForSpeech(cleanRawText);
-  const ttsModel = (typeof envOrKey === "object" && envOrKey?.GEMINI_TTS_MODEL) || "gemini-3.1-flash-tts-preview";
+  const ttsModel =
+    (typeof envOrKey === "object" && envOrKey?.GEMINI_TTS_MODEL) ||
+    "gemini-3.1-flash-tts-preview";
 
   let lastGeminiError = "فشل التوليد عبر Gemini";
   for (const apiKey of geminiKeys) {
