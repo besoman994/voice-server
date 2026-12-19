@@ -1,4 +1,4 @@
-// تحويل النص إلى صوت بتعبيرات ووقفات بشرية حقيقية - بدون نطق أي وسوم أو تعليمات نهائياً
+// تحويل النص إلى صوت مع دعم الوسوم التعبيرية الرسمية لكل من Gemini 3.1 TTS و ElevenLabs (v2 / v3)
 
 export function splitKeys(value) {
   if (!value) return [];
@@ -127,6 +127,192 @@ export function classifyEleven(info) {
   return "provider_error";
 }
 
+// الوسوم الرسمية المدعومة في Google Gemini 3.1 Flash TTS
+const GEMINI_OFFICIAL_TAGS = new Set([
+  "short pause",
+  "medium pause",
+  "long pause",
+  "sigh",
+  "laughing",
+  "chuckle",
+  "gasp",
+  "whispering",
+  "shouting",
+  "uhm",
+  "cough",
+  "throat clearing",
+  "yawn",
+  "sarcastic",
+  "excited",
+  "tired",
+]);
+
+const GEMINI_TAG_ALIASES = {
+  "pause-short": "short pause",
+  "pause 0.5s": "short pause",
+  "pause 1s": "medium pause",
+  "pause-long": "long pause",
+  "pause 2s": "long pause",
+  "pause": "medium pause",
+  "laugh-short": "chuckle",
+  "chuckles": "chuckle",
+  "giggle": "chuckle",
+  "giggles": "chuckle",
+  "laugh": "laughing",
+  "laughs": "laughing",
+  "laugh-long": "laughing",
+  "laugh-loud": "laughing",
+  "laugh-nervous": "chuckle",
+  "laugh-evil": "laughing",
+  "sighs": "sigh",
+  "sigh-sad": "sigh",
+  "sigh-relief": "sigh",
+  "sigh-tired": "sigh",
+  "breath": "sigh",
+  "whisper": "whispering",
+  "whispers": "whispering",
+  "clear-throat": "throat clearing",
+  "clears throat": "throat clearing",
+  "coughs": "cough",
+  "hesitation": "uhm",
+  "hmm": "uhm",
+};
+
+function prepareGeminiTtsText(text) {
+  if (!text) return "";
+  return String(text)
+    .replace(/\[([^\]]+)\]/g, (_, inner) => {
+      const key = String(inner || "").trim().toLowerCase().replace(/\s+/g, " ");
+      const mapped = GEMINI_TAG_ALIASES[key] || key;
+      if (GEMINI_OFFICIAL_TAGS.has(mapped)) {
+        return ` [${mapped}] `;
+      }
+      return " ";
+    })
+    .replace(/\([^\)]*\)/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+// الوسوم التعبيرية الرسمية المدعومة في ElevenLabs v3 (eleven_v3)
+const ELEVEN_V3_AUDIO_TAGS = new Set([
+  "whispers",
+  "laughs",
+  "chuckles",
+  "giggles",
+  "sighs",
+  "gasp",
+  "cries",
+  "clears throat",
+  "coughs",
+  "sniffs",
+  "groans",
+  "exhales",
+  "inhales deeply",
+  "excited",
+  "sad",
+  "angry",
+  "sarcastic",
+  "nervous",
+  "calm",
+  "cheerful",
+  "shouting",
+]);
+
+const ELEVEN_V3_ALIASES = {
+  "whisper": "whispers",
+  "whispering": "whispers",
+  "laugh": "laughs",
+  "laughing": "laughs",
+  "laugh-long": "laughs",
+  "laugh-loud": "laughs",
+  "laugh-short": "chuckles",
+  "chuckle": "chuckles",
+  "giggle": "giggles",
+  "sigh": "sighs",
+  "sigh-sad": "sighs",
+  "sigh-relief": "sighs",
+  "sigh-tired": "sighs",
+  "cry": "cries",
+  "sob": "cries",
+  "clear-throat": "clears throat",
+  "throat clearing": "clears throat",
+  "cough": "coughs",
+  "sniff": "sniffs",
+};
+
+const ELEVEN_PAUSE_MAP_V2 = {
+  "pause 0.5s": '<break time="0.5s" />',
+  "pause 1s": '<break time="1.0s" />',
+  "pause 1.5s": '<break time="1.5s" />',
+  "pause 2s": '<break time="2.0s" />',
+  "pause 3s": '<break time="3.0s" />',
+  "short pause": '<break time="0.5s" />',
+  "medium pause": '<break time="1.0s" />',
+  "long pause": '<break time="2.0s" />',
+  "pause-short": '<break time="0.5s" />',
+  "pause-long": '<break time="2.0s" />',
+  "pause": '<break time="1.0s" />',
+};
+
+const ELEVEN_PAUSE_MAP_V3 = {
+  "pause 0.5s": "[short pause]",
+  "pause 1s": "... ",
+  "pause 1.5s": "[long pause]",
+  "pause 2s": "[long pause]",
+  "pause 3s": "[long pause]",
+  "short pause": "[short pause]",
+  "medium pause": "... ",
+  "long pause": "[long pause]",
+  "pause-short": "[short pause]",
+  "pause-long": "[long pause]",
+  "pause": "... ",
+};
+
+function prepareElevenLabsTtsPayload(text) {
+  let hasV3Tags = false;
+
+  // تحضير نص eleven_v3 (يقبل وسوم [audio tags] ولا يقبل <break>)
+  const v3Text = String(text || "")
+    .replace(/<break\s+time=["']?(\d+(?:\.\d+)?)s["']?\s*\/?>/gi, " ... ")
+    .replace(/\[([^\]]+)\]/g, (_, inner) => {
+      const key = String(inner || "").trim().toLowerCase().replace(/\s+/g, " ");
+      if (ELEVEN_PAUSE_MAP_V3[key]) {
+        return ` ${ELEVEN_PAUSE_MAP_V3[key]} `;
+      }
+      const mapped = ELEVEN_V3_ALIASES[key] || key;
+      if (ELEVEN_V3_AUDIO_TAGS.has(mapped)) {
+        hasV3Tags = true;
+        return ` [${mapped}] `;
+      }
+      return " ";
+    })
+    .replace(/\([^\)]*\)/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  // تحضير نص eleven_multilingual_v2 (يقبل SSML <break time="x.xs" /> ولا يقبل وسوم [tags])
+  const v2WithBreaks = String(text || "")
+    .replace(/\[([^\]]+)\]/g, (_, inner) => {
+      const key = String(inner || "").trim().toLowerCase().replace(/\s+/g, " ");
+      if (ELEVEN_PAUSE_MAP_V2[key]) {
+        return ` ${ELEVEN_PAUSE_MAP_V2[key]} `;
+      }
+      if (/^(laugh|giggle|chuckle)/i.test(key)) return " ههه، ";
+      if (/^(uhm|hesitation|hmm)/i.test(key)) return " ممم.. ";
+      if (/^gasp/i.test(key)) return " ! ";
+      if (/^(sigh|cry|sob|cough|yawn)/i.test(key)) return " ... ";
+      return " ";
+    })
+    .replace(/\([^\)]*\)/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  const v2Text = v2WithBreaks || convertTagsForSpeech(text);
+
+  return { hasV3Tags, v3Text, v2Text };
+}
+
 export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey) {
   const cleanRawText = (text || "").trim();
   if (!cleanRawText) {
@@ -149,46 +335,74 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
       throw new Error("لم يتم توفير مفتاح ElevenLabs API.");
     }
 
-    // تنظيف النص تماماً من أي وسوم معقوفة
-    const adaptedText = convertTagsForSpeech(cleanRawText);
+    const prep = prepareElevenLabsTtsPayload(cleanRawText);
     const emotionSettings = getElevenLabsEmotionSettings(promptEmotion, cleanRawText);
+
+    // عند وجود وسوم تعبيرية مثل [whispers] أو [laughs] نستخدم eleven_v3 أولاً ثم نرجع لـ v2 عند الحاجة
+    const attempts = prep.hasV3Tags
+      ? [
+          {
+            model_id: "eleven_v3",
+            text: prep.v3Text,
+            voice_settings: { stability: 0.5 },
+          },
+          {
+            model_id: "eleven_multilingual_v2",
+            text: prep.v2Text,
+            voice_settings: emotionSettings,
+          },
+        ]
+      : [
+          {
+            model_id: "eleven_multilingual_v2",
+            text: prep.v2Text,
+            voice_settings: emotionSettings,
+          },
+        ];
 
     let lastElevenErr = "فشل التوليد عبر ElevenLabs";
     for (const apiKey of elevenKeys) {
-      try {
-        const res = await fetch(
-          `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(rawVoiceId)}`,
-          {
-            method: "POST",
-            headers: {
-              "xi-api-key": apiKey,
-              "Content-Type": "application/json",
-              "Accept": "audio/mpeg",
-            },
-            body: JSON.stringify({
-              text: adaptedText,
-              model_id: "eleven_multilingual_v2",
-              voice_settings: emotionSettings,
-            }),
+      for (const attempt of attempts) {
+        try {
+          const res = await fetch(
+            `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(rawVoiceId)}`,
+            {
+              method: "POST",
+              headers: {
+                "xi-api-key": apiKey,
+                "Content-Type": "application/json",
+                "Accept": "audio/mpeg",
+              },
+              body: JSON.stringify({
+                text: attempt.text,
+                model_id: attempt.model_id,
+                voice_settings: attempt.voice_settings,
+              }),
+            }
+          );
+
+          if (res.ok) {
+            return await res.arrayBuffer();
           }
-        );
 
-        if (res.ok) {
-          return await res.arrayBuffer();
+          const info = await readElevenError(res);
+          lastElevenErr = info.message
+            ? `خطأ ElevenLabs (${res.status}): ${info.message}`
+            : `خطأ ElevenLabs (${res.status})`;
+
+          // إذا كانت المشكلة في المفتاح أو الرصيد انتقل للمفتاح التالي مباشرة
+          if (res.status === 401 || res.status === 402 || res.status === 429) {
+            break;
+          }
+        } catch (e) {
+          lastElevenErr = e.message;
         }
-
-        const info = await readElevenError(res);
-        lastElevenErr = info.message
-          ? `خطأ ElevenLabs (${res.status}): ${info.message}`
-          : `خطأ ElevenLabs (${res.status})`;
-      } catch (e) {
-        lastElevenErr = e.message;
       }
     }
     throw new Error(lastElevenErr);
   }
 
-  // 2. أصوات Gemini الرسمية
+  // 2. أصوات Gemini الرسمية (gemini-3.1-flash-tts-preview)
   const geminiKeys =
     typeof envOrKey === "string"
       ? [envOrKey]
@@ -199,8 +413,8 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     throw new Error("لم يتم ضبط متغير GEMINI_API_KEYS في السيرفر.");
   }
 
-  // تنظيف النص 100% مع تحويل الوقفات والتعبيرات إلى علامات ترقيم ونبرات طبيعية
-  const cleanSpokenText = convertTagsForSpeech(cleanRawText);
+  // تمرير وسوم Gemini 3.1 الرسمية كما هي وحذف أي وسوم غير مدعومة
+  const geminiReadyText = prepareGeminiTtsText(cleanRawText);
   const ttsModel =
     (typeof envOrKey === "object" && envOrKey?.GEMINI_TTS_MODEL) ||
     "gemini-3.1-flash-tts-preview";
@@ -210,12 +424,12 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     try {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${ttsModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-      // إرسال النص الصافي فقط لتجنب أخطاء developer instruction ولضمان عدم قراءة التوجيهات
+      // إرسال النص الصافي + وسوم Gemini الرسمية بدون system_instruction
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: cleanSpokenText }] }],
+          contents: [{ parts: [{ text: geminiReadyText }] }],
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: {
@@ -268,39 +482,30 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
   throw new Error(lastGeminiError);
 }
 
-// دالة تنظيف وتكييف الوسوم والوقفات لتُؤدى صوتياً بشكل طبيعي وبدون نطق أسماء الوسوم
+// دالة مساعدة لتحويل الوسوم إلى نص طبيعي نظيف لمحرك الاستنساخ المجاني (Chatterbox)
 export function convertTagsForSpeech(text) {
   if (!text) return "";
   return String(text)
-    // الوقفات البشرية
-    .replace(/\[pause-short\]/gi, "، ")
-    .replace(/\[pause-long\]/gi, " ... ")
-    // الضحكات: ضحك طبيعي سياقي
-    .replace(/\[(laugh-short|giggle|chuckle)\]/gi, " ههه، ")
-    .replace(/\[(laugh-long|laugh-loud|laugh)\]/gi, " ههههه! ")
+    .replace(/\[(pause-short|short pause|pause 0\.5s)\]/gi, "، ")
+    .replace(/\[(pause-long|medium pause|long pause|pause 1s|pause 2s|pause)\]/gi, " ... ")
+    .replace(/\[(laugh-short|giggle|giggles|chuckle|chuckles)\]/gi, " ههه، ")
+    .replace(/\[(laugh-long|laugh-loud|laugh|laughs|laughing)\]/gi, " ههههه! ")
     .replace(/\[laugh-nervous\]/gi, " هه.. ")
     .replace(/\[laugh-evil\]/gi, " هاهاها! ")
-    // التنهدات والأنفاس: وقفات تنفس وزفير طبيعية
-    .replace(/\[(sigh|sigh-relief|sigh-sad|sigh-tired|breath|sniff)\]/gi, " ... ")
-    // الشهقة
+    .replace(/\[(sigh|sighs|sigh-relief|sigh-sad|sigh-tired|breath|sniff|sniffs|exhales)\]/gi, " ... ")
     .replace(/\[gasp\]/gi, " ! ")
-    // الهمس: حذف الوسم لعدم النطق اللفظي
-    .replace(/\[whispers?\]/gi, " ")
-    // البكاء والنحيب: وقفات صوتية متهدجة
+    .replace(/\[(whispers?|whispering)\]/gi, " ")
     .replace(/\[(cry|cries|sob)\]/gi, " ... ")
-    // التفكير والتردد
-    .replace(/\[(hesitation|hmm)\]/gi, " ممم.. ")
-    // أي صوت آخر
-    .replace(/\[(cough|clear-throat|yawn|hum)\]/gi, " ... ")
-    // حذف إجباري لأي وسم معقوف متبقٍ إطلاقاً
+    .replace(/\[(hesitation|hmm|uhm)\]/gi, " ممم.. ")
+    .replace(/\[(cough|coughs|clear-throat|clears throat|throat clearing|yawn|hum)\]/gi, " ... ")
+    .replace(/<[^>]+>/gi, " ")
     .replace(/\[[^\]]*\]/gi, " ")
-    // حذف أي أقواس دائرية متبقية
     .replace(/\([^\)]*\)/gi, " ")
     .replace(/\s{2,}/g, " ")
     .trim();
 }
 
-// أساليب الأداء لـ ElevenLabs
+// أساليب الأداء لـ ElevenLabs v2
 const NATURAL_PROFILE = {
   el: { stability: 0.65, similarity_boost: 0.85, style: 0.05, use_speaker_boost: true },
 };
@@ -333,10 +538,10 @@ export function getElevenLabsEmotionSettings(emotion, text) {
   const t = String(text || "");
   const profile = getStyleProfile(emotion);
 
-  if (/\[whisper/i.test(t)) {
+  if (/\[(whisper|whispering)/i.test(t)) {
     return { stability: 0.45, similarity_boost: 0.85, style: 0.40, use_speaker_boost: false };
   }
-  if (/\[(cry|sob)/i.test(t)) {
+  if (/\[(cry|cries|sob)/i.test(t)) {
     return { stability: 0.35, similarity_boost: 0.85, style: 0.55, use_speaker_boost: true };
   }
   if (/\[(laugh|giggle|chuckle)/i.test(t)) {
