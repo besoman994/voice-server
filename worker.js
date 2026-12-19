@@ -1,367 +1,269 @@
-import {
-  AppError,
-  callWithKeys,
-  classifyEleven,
-  classifyGemini,
-  getElevenKeys,
-  getGeminiKeys,
-  getMaxTextChars,
-  handleTextToSpeech,
-  providerError,
-  readElevenError,
-  readGeminiError,
-  splitKeys,
-  withTimeout,
-} from "./tts.js";
+import { handleTextToSpeech } from "./tts.js";
 import { handleVoiceTransform } from "./voice-changer.js";
 import { handleVoiceClone } from "./voice-cloner.js";
 
-// ---------------------------------------------------------------------
-// إعدادات اختيارية (تُضبط من لوحة Cloudflare -> Settings -> Variables):
-//   APP_TOKEN         رمز سري يرسله التطبيق (حماية من الاستخدام الخارجي) — Secret
-//   ALLOWED_ORIGINS   عناوين مسموحة مفصولة بفاصلة (اختياري)
-//   RATE_LIMIT_PER_MIN  حد طلبات التوليد في الدقيقة لكل جهاز (الافتراضي 20)
-//   MAX_TEXT_CHARS    أقصى طول للنص في الطلب الواحد (الافتراضي 4000)
-//   MAX_UPLOAD_BYTES  أقصى حجم لملف صوتي مرفوع (الافتراضي 12 ميغابايت)
-//   GEMINI_TTS_MODEL  نموذج الصوت (الافتراضي gemini-3.8-flash-tts)
-//   GEMINI_TEXT_MODEL نموذج التشكيل والتفريغ (الافتراضي gemini-3.5-flash-lite)
-//   TTS_NATIVE_MODE   ضع 0 لإيقاف الوسوم/الأسلوب الأصليين والعودة للسلوك القديم
-// ---------------------------------------------------------------------
-
-const GEMINI_VOICES = [
-  { id: "Charon", provider: "gemini", name: "Charon", gender: "male", description: "رجل رزين وعميق ووقور" },
-  { id: "Fenrir", provider: "gemini", name: "Fenrir", gender: "male", description: "رجل قوي وحماسي وجريء" },
-  { id: "Orus", provider: "gemini", name: "Orus", gender: "male", description: "رجل إذاعي متزن وواضح" },
-  { id: "Puck", provider: "gemini", name: "Puck", gender: "male", description: "شاب حيوي وعفوي وسريع" },
-  { id: "Enceladus", provider: "gemini", name: "Enceladus", gender: "male", description: "رجل دافئ وهادئ للسرد" },
-  { id: "Iapetus", provider: "gemini", name: "Iapetus", gender: "male", description: "رجل فخم وواضح النطق" },
-  { id: "Alnilam", provider: "gemini", name: "Alnilam", gender: "male", description: "رجل حازم وواثق" },
-  { id: "Algenib", provider: "gemini", name: "Algenib", gender: "male", description: "رجل عميق الرنين" },
-  { id: "Algieba", provider: "gemini", name: "Algieba", gender: "male", description: "رجل سلس ومريح" },
-  { id: "Achird", provider: "gemini", name: "Achird", gender: "male", description: "شاب ودود وطبيعي" },
-  { id: "Rasalgethi", provider: "gemini", name: "Rasalgethi", gender: "male", description: "رجل إخباري وثائقي" },
-  { id: "Sadaltager", provider: "gemini", name: "Sadaltager", gender: "male", description: "رجل معرفي وهادئ" },
-  { id: "Schedar", provider: "gemini", name: "Schedar", gender: "male", description: "رجل متوازن وواضح" },
-  { id: "Umbriel", provider: "gemini", name: "Umbriel", gender: "male", description: "رجل هادئ ومسترخٍ" },
-  { id: "Zubenelgenubi", provider: "gemini", name: "Zubenelgenubi", gender: "male", description: "رجل عفوي وطبيعي" },
-  { id: "Kore", provider: "gemini", name: "Kore", gender: "female", description: "أنثى دافئة ومتزنة وواضحة" },
-  { id: "Aoede", provider: "gemini", name: "Aoede", gender: "female", description: "أنثى ناعمة وعاطفية ورقيقة" },
-  { id: "Leda", provider: "gemini", name: "Leda", gender: "female", description: "أنثى هادئة وراقية وطبيعية" },
-  { id: "Zephyr", provider: "gemini", name: "Zephyr", gender: "female", description: "فتاة شابة مشرقة وحيوية" },
-  { id: "Autonoe", provider: "gemini", name: "Autonoe", gender: "female", description: "أنثى ناضجة وواثقة" },
-  { id: "Callirrhoe", provider: "gemini", name: "Callirrhoe", gender: "female", description: "أنثى سلسة ومريحة للأذن" },
-  { id: "Despina", provider: "gemini", name: "Despina", gender: "female", description: "أنثى ناعمة وانسيابية" },
-  { id: "Erinome", provider: "gemini", name: "Erinome", gender: "female", description: "أنثى واضحة النطق" },
-  { id: "Gacrux", provider: "gemini", name: "Gacrux", gender: "female", description: "أنثى ناضجة ورصينة" },
-  { id: "Laomedeia", provider: "gemini", name: "Laomedeia", gender: "female", description: "فتاة مرحة وحيوية" },
-  { id: "Pulcherrima", provider: "gemini", name: "Pulcherrima", gender: "female", description: "أنثى معبرة وحماسية" },
-  { id: "Sadachbia", provider: "gemini", name: "Sadachbia", gender: "female", description: "أنثى حيوية وطبيعية" },
-  { id: "Sulafat", provider: "gemini", name: "Sulafat", gender: "female", description: "أنثى دافئة وحنونة" },
-  { id: "Vindemiatrix", provider: "gemini", name: "Vindemiatrix", gender: "female", description: "أنثى لطيفة وهادئة" },
-];
-
-const GEMINI_VOICE_IDS = new Set(GEMINI_VOICES.map((v) => v.id));
-
-const BASE_CORS = {
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-ElevenLabs-Keys, X-App-Token",
-  "Access-Control-Max-Age": "86400",
-};
-
-// ---------------------------------------------------------------------
-// أدوات مساعدة
-// ---------------------------------------------------------------------
-function json(body, status, cors) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
-  });
-}
-
-function errorResponse(err, cors) {
-  let e = err;
-  if (!(err instanceof AppError)) {
-    console.error("[worker] unexpected:", err?.stack || err);
-    e = new AppError("حدث خطأ غير متوقع في السيرفر.", "server_error", 500, String(err?.message || err).slice(0, 300));
-  }
-  return json({ error: e.message, code: e.code, details: e.details || undefined }, e.status, cors);
-}
-
-function buildCors(request, env) {
-  const allowed = splitKeys(env.ALLOWED_ORIGINS);
-  const origin = request.headers.get("Origin") || "";
-  if (allowed.length === 0) {
-    return { headers: { ...BASE_CORS, "Access-Control-Allow-Origin": "*" }, originOk: true };
-  }
-  const originOk = !origin || allowed.includes(origin);
-  const headers = { ...BASE_CORS, Vary: "Origin" };
-  if (origin && originOk) headers["Access-Control-Allow-Origin"] = origin;
-  return { headers, originOk };
-}
-
-function safeEqual(a, b) {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
-function isAuthorized(request, env) {
-  const expected = String(env.APP_TOKEN || "").trim();
-  if (!expected) return true; // لم يُفعَّل الرمز بعد
-  return safeEqual(String(request.headers.get("X-App-Token") || ""), expected);
-}
-
-// حد بسيط للطلبات لكل جهاز (في ذاكرة النسخة الحالية من السيرفر: حماية خفيفة فقط)
-const rateBuckets = new Map();
-function isRateLimited(request, bucket, limit) {
-  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-  const key = `${bucket}:${ip}`;
-  const now = Date.now();
-  let b = rateBuckets.get(key);
-  if (!b || b.reset <= now) {
-    b = { count: 0, reset: now + 60_000 };
-    rateBuckets.set(key, b);
-    if (rateBuckets.size > 2000) {
-      for (const [k, v] of rateBuckets) if (v.reset <= now) rateBuckets.delete(k);
-    }
-  }
-  b.count += 1;
-  return b.count > limit;
-}
-
-function maxUploadBytes(env) {
-  return Number(env.MAX_UPLOAD_BYTES) || 12 * 1024 * 1024;
-}
-
-function parseCustomElevenKeys(request) {
-  return splitKeys(request.headers.get("X-ElevenLabs-Keys") || "")
-    .filter((k) => k.length <= 200)
-    .slice(0, 5);
-}
-
-// ---------------------------------------------------------------------
-// ذاكرة مؤقتة لقائمة أصوات ElevenLabs (10 دقائق)
-// ---------------------------------------------------------------------
-const voicesCache = new Map();
-const VOICES_TTL_MS = 10 * 60_000;
-
-async function loadElevenVoices(keys) {
-  if (keys.length === 0) return { voices: [], error: "لم يتم إضافة مفتاح ElevenLabs API" };
-
-  const signature = keys.map((k) => `${k.length}:${k.slice(-8)}`).join("|");
-  const hit = voicesCache.get(signature);
-  if (hit && Date.now() - hit.at < VOICES_TTL_MS) return { voices: hit.voices, error: null };
-
-  try {
-    const voices = await callWithKeys("elevenlabs", keys.slice(0, 3), (apiKey) =>
-      withTimeout(15_000, async (signal) => {
-        const res = await fetch("https://api.elevenlabs.io/v1/voices", { headers: { "xi-api-key": apiKey }, signal });
-        if (!res.ok) {
-          const info = await readElevenError(res);
-          throw providerError(classifyEleven(info), info.message || info.code, "ElevenLabs");
-        }
-        const data = await res.json();
-        // الأصوات الرسمية المدمجة فقط (premade)
-        return (data.voices || [])
-          .filter((v) => v.category === "premade")
-          .map((v) => ({
-            id: `el:${v.voice_id}`,
-            provider: "elevenlabs",
-            name: v.name,
-            gender: (v.labels?.gender || "").toLowerCase(),
-            description: v.labels?.description || v.labels?.accent || "صوت مجاني مدمج",
-            previewUrl: v.preview_url || "",
-          }));
-      })
-    );
-    voicesCache.set(signature, { at: Date.now(), voices });
-    if (voicesCache.size > 20) voicesCache.delete(voicesCache.keys().next().value);
-    return { voices, error: null };
-  } catch (e) {
-    return { voices: [], error: e instanceof AppError ? e.message : String(e?.message || e) };
-  }
-}
-
-// ---------------------------------------------------------------------
-// نقطة الدخول
-// ---------------------------------------------------------------------
 export default {
   async fetch(request, env) {
-    const { headers: cors, originOk } = buildCors(request, env);
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-ElevenLabs-Keys",
+      "Access-Control-Expose-Headers": "X-Transcribed-Text",
+    };
 
-    if (!originOk) {
-      return json({ error: "هذا المصدر غير مسموح له باستخدام السيرفر.", code: "forbidden_origin" }, 403, cors);
-    }
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: cors });
+      return new Response(null, { status: 204, headers: corsHeaders });
     }
 
     const url = new URL(request.url);
-    const path = url.pathname;
-    const authorized = isAuthorized(request, env);
 
-    try {
-      const serverGeminiKeys = getGeminiKeys(env);
-      const serverElevenKeys = getElevenKeys(env);
-      const customElevenKeys = parseCustomElevenKeys(request);
+    const serverGeminiKeys = [
+      ...(env.GEMINI_API_KEYS ? env.GEMINI_API_KEYS.split(",") : []),
+      env.GEMINI_API_KEY,
+    ].map((k) => k && k.trim()).filter(Boolean);
 
-      // ----- الحالة -----
-      if (path === "/" || path === "/status") {
-        if (isRateLimited(request, "status", 60)) {
-          throw new AppError("طلبات كثيرة. انتظر قليلاً.", "rate_limited", 429);
+    const serverElevenKeys = [
+      ...(env.ELEVENLABS_API_KEYS ? env.ELEVENLABS_API_KEYS.split(",") : []),
+      env.ELEVENLABS_API_KEY,
+      env.ELEVENLABS_API_KEY_2,
+      env.ELEVENLABS_API_KEY_3,
+    ].map((k) => k && k.trim()).filter(Boolean);
+
+    const serverHfKeys = [
+      ...(env.HF_TOKENS ? env.HF_TOKENS.split(",") : []),
+      env.HF_TOKEN,
+    ].map((k) => k && k.trim()).filter(Boolean);
+
+    const customKeysHeader = request.headers.get("X-ElevenLabs-Keys") || "";
+    const customElevenKeys = customKeysHeader
+      .split(",")
+      .map((k) => k.trim())
+      .filter(Boolean);
+
+    if (url.pathname === "/" || url.pathname === "/status") {
+      return new Response(
+        JSON.stringify({
+          status: "online",
+          message: "سيرفر الصوت الاحترافي والتعبيري (ElevenLabs + Gemini) يعمل بنجاح!",
+          activeElevenLabsKeys: serverElevenKeys.length,
+          activeGeminiKeys: serverGeminiKeys.length,
+          activeHuggingFaceKeys: serverHfKeys.length,
+          fallbackReady: serverHfKeys.length > 0,
+        }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (url.pathname === "/api/voices" && request.method === "GET") {
+      const allKeys = [...new Set([...customElevenKeys, ...serverElevenKeys])];
+
+      let elevenVoices = [];
+      let elevenError = null;
+
+      if (allKeys.length > 0) {
+        for (const apiKey of allKeys) {
+          try {
+            const res = await fetch("https://api.elevenlabs.io/v1/voices", {
+              headers: { "xi-api-key": apiKey },
+            });
+            if (res.ok) {
+              const data = await res.json();
+              elevenVoices = (data.voices || [])
+                .filter((v) => v.category === "premade")
+                .map((v) => ({
+                  id: `el:${v.voice_id}`,
+                  provider: "elevenlabs",
+                  name: v.name,
+                  gender: (v.labels?.gender || "").toLowerCase(),
+                  description: v.labels?.description || v.labels?.accent || "صوت مجاني مدمج",
+                  previewUrl: v.preview_url || "",
+                }));
+              elevenError = null;
+              break;
+            } else {
+              const errText = await res.text().catch(() => "");
+              let errDetail = "";
+              try {
+                const parsed = JSON.parse(errText);
+                errDetail = parsed?.detail?.message || parsed?.detail || parsed?.message || "";
+              } catch (_) {
+                errDetail = errText;
+              }
+              elevenError = errDetail
+                ? `خطأ مفتاح ElevenLabs (${res.status}): ${errDetail}`
+                : `خطأ مفتاح ElevenLabs (${res.status})`;
+            }
+          } catch (e) {
+            elevenError = e.message;
+          }
         }
-        if (!authorized) {
-          return json({ status: "online", message: "سيرفر الصوت يعمل." }, 200, cors);
+      } else {
+        elevenError = "لم يتم إضافة مفتاح ElevenLabs API";
+      }
+
+      const geminiVoices = [
+        { id: "Charon", provider: "gemini", name: "Charon", gender: "male", description: "رجل رزين وعميق ووقور" },
+        { id: "Fenrir", provider: "gemini", name: "Fenrir", gender: "male", description: "رجل قوي وحماسي وجريء" },
+        { id: "Orus", provider: "gemini", name: "Orus", gender: "male", description: "رجل إذاعي متزن وواضح" },
+        { id: "Puck", provider: "gemini", name: "Puck", gender: "male", description: "شاب حيوي وعفوي وسريع" },
+        { id: "Enceladus", provider: "gemini", name: "Enceladus", gender: "male", description: "رجل دافئ وهادئ للسرد" },
+        { id: "Iapetus", provider: "gemini", name: "Iapetus", gender: "male", description: "رجل فخم وواضح النطق" },
+        { id: "Alnilam", provider: "gemini", name: "Alnilam", gender: "male", description: "رجل حازم وواثق" },
+        { id: "Algenib", provider: "gemini", name: "Algenib", gender: "male", description: "رجل عميق الرنين" },
+        { id: "Algieba", provider: "gemini", name: "Algieba", gender: "male", description: "رجل سلس ومريح" },
+        { id: "Achird", provider: "gemini", name: "Achird", gender: "male", description: "شاب ودود وطبيعي" },
+        { id: "Rasalgethi", provider: "gemini", name: "Rasalgethi", gender: "male", description: "رجل إخباري وثائقي" },
+        { id: "Sadaltager", provider: "gemini", name: "Sadaltager", gender: "male", description: "رجل معرفي وهادئ" },
+        { id: "Schedar", provider: "gemini", name: "Schedar", gender: "male", description: "رجل متوازن وواضح" },
+        { id: "Umbriel", provider: "gemini", name: "Umbriel", gender: "male", description: "رجل هادئ ومسترخٍ" },
+        { id: "Zubenelgenubi", provider: "gemini", name: "Zubenelgenubi", gender: "male", description: "رجل عفوي وطبيعي" },
+        { id: "Kore", provider: "gemini", name: "Kore", gender: "female", description: "أنثى دافئة ومتزنة وواضحة" },
+        { id: "Aoede", provider: "gemini", name: "Aoede", gender: "female", description: "أنثى ناعمة وعاطفية ورقيقة" },
+        { id: "Leda", provider: "gemini", name: "Leda", gender: "female", description: "أنثى هادئة وراقية وطبيعية" },
+        { id: "Zephyr", provider: "gemini", name: "Zephyr", gender: "female", description: "فتاة شابة مشرقة وحيوية" },
+        { id: "Autonoe", provider: "gemini", name: "Autonoe", gender: "female", description: "أنثى ناضجة وواثقة" },
+        { id: "Callirrhoe", provider: "gemini", name: "Callirrhoe", gender: "female", description: "أنثى سلسة ومريحة للأذن" },
+        { id: "Despina", provider: "gemini", name: "Despina", gender: "female", description: "أنثى ناعمة وانسيابية" },
+        { id: "Erinome", provider: "gemini", name: "Erinome", gender: "female", description: "أنثى واضحة النطق" },
+        { id: "Gacrux", provider: "gemini", name: "Gacrux", gender: "female", description: "أنثى ناضجة ورصينة" },
+        { id: "Laomedeia", provider: "gemini", name: "Laomedeia", gender: "female", description: "فتاة مرحة وحيوية" },
+        { id: "Pulcherrima", provider: "gemini", name: "Pulcherrima", gender: "female", description: "أنثى معبرة وحماسية" },
+        { id: "Sadachbia", provider: "gemini", name: "Sadachbia", gender: "female", description: "أنثى حيوية وطبيعية" },
+        { id: "Sulafat", provider: "gemini", name: "Sulafat", gender: "female", description: "أنثى دافئة وحنونة" },
+        { id: "Vindemiatrix", provider: "gemini", name: "Vindemiatrix", gender: "female", description: "أنثى لطيفة وهادئة" },
+      ];
+
+      return new Response(
+        JSON.stringify({
+          elevenlabs: elevenVoices,
+          elevenError,
+          bark: [],
+          expressive: [],
+          gemini: geminiVoices,
+          huggingface: [],
+        }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (url.pathname === "/api/preview-proxy" && request.method === "GET") {
+      const targetRaw = (url.searchParams.get("url") || "").trim();
+      if (!targetRaw) {
+        return new Response(
+          JSON.stringify({ error: "رابط المعاينة مفقود" }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      let targetUrl;
+      try {
+        targetUrl = new URL(targetRaw);
+      } catch (_) {
+        return new Response(
+          JSON.stringify({ error: "رابط المعاينة غير صالح" }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const allowedHosts = [
+        "storage.googleapis.com",
+        "storage.cloud.google.com",
+        "elevenlabs.io",
+      ];
+      const hostAllowed =
+        targetUrl.protocol === "https:" &&
+        allowedHosts.some(
+          (h) => targetUrl.hostname === h || targetUrl.hostname.endsWith(`.${h}`)
+        );
+
+      if (!hostAllowed) {
+        return new Response(
+          JSON.stringify({ error: "نطاق رابط المعاينة غير مسموح به" }),
+          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      let cache = null;
+      let cacheKey = null;
+      try {
+        cache = caches.default;
+        cacheKey = new Request(url.toString(), { method: "GET" });
+        const cached = await cache.match(cacheKey);
+        if (cached) {
+          return cached;
         }
-        const hfKeys = [...splitKeys(env.HF_TOKENS), ...splitKeys(env.HF_TOKEN)];
-        return json(
-          {
-            status: "online",
-            message: "سيرفر الصوت الاحترافي والتعبيري (ElevenLabs + Gemini) يعمل بنجاح!",
-            activeElevenLabsKeys: serverElevenKeys.length,
-            activeGeminiKeys: serverGeminiKeys.length,
-            activeHuggingFaceKeys: hfKeys.length,
-            ttsModel: String(env.GEMINI_TTS_MODEL || "").trim() || "gemini-3.8-flash-tts",
-            nativeTags: String(env.TTS_NATIVE_MODE ?? "1") !== "0",
-            tokenProtection: Boolean(String(env.APP_TOKEN || "").trim()),
+      } catch (_) {}
+
+      try {
+        const upstream = await fetch(targetUrl.toString());
+        if (!upstream.ok) {
+          return new Response(
+            JSON.stringify({ error: `تعذر جلب ملف المعاينة (${upstream.status})` }),
+            { status: upstream.status, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        const audioBuf = await upstream.arrayBuffer();
+        const outMime = detectAudioMime(
+          audioBuf,
+          upstream.headers.get("content-type") || "audio/mpeg"
+        );
+
+        const response = new Response(audioBuf, {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            "Content-Type": outMime,
+            "Cache-Control": "public, max-age=31536000, immutable",
           },
-          200,
-          cors
+        });
+        if (cache && cacheKey) {
+          try {
+            await cache.put(cacheKey, response.clone());
+          } catch (_) {}
+        }
+        return response;
+      } catch (err) {
+        return new Response(
+          JSON.stringify({ error: `فشل جلب المعاينة: ${err.message}` }),
+          { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
-
-      // ----- معاينات (بدون رمز لأنها تُشغَّل مباشرة في عنصر الصوت) -----
-      if (path === "/api/preview" && request.method === "GET") {
-        if (isRateLimited(request, "preview", 60)) {
-          throw new AppError("طلبات كثيرة. انتظر قليلاً.", "rate_limited", 429);
-        }
-        const voice = (url.searchParams.get("voice") || "").trim();
-        if (GEMINI_VOICE_IDS.has(voice)) {
-          return Response.redirect(`${url.origin}/previews/${encodeURIComponent(voice)}.wav`, 302);
-        }
-        return json({ error: "لا توجد معاينة مباشرة لهذا الصوت.", code: "bad_input" }, 403, cors);
-      }
-
-      if (path === "/api/preview-proxy" && request.method === "GET") {
-        if (isRateLimited(request, "preview", 60)) {
-          throw new AppError("طلبات كثيرة. انتظر قليلاً.", "rate_limited", 429);
-        }
-        return await handlePreviewProxy(url, cors);
-      }
-
-      // ----- كل ما يلي يتطلب الرمز السري إن كان مفعّلاً -----
-      if (path.startsWith("/api/") && !authorized) {
-        return json({ error: "غير مصرّح: التطبيق لا يحمل رمز الدخول الصحيح.", code: "unauthorized" }, 401, cors);
-      }
-
-      // ----- قائمة الأصوات -----
-      if (path === "/api/voices" && request.method === "GET") {
-        if (isRateLimited(request, "voices", 30)) {
-          throw new AppError("طلبات كثيرة. انتظر قليلاً.", "rate_limited", 429);
-        }
-        const allKeys = [...new Set([...customElevenKeys, ...serverElevenKeys])];
-        const { voices, error } = await loadElevenVoices(allKeys);
-        return json(
-          { elevenlabs: voices, elevenError: error, bark: [], expressive: [], gemini: GEMINI_VOICES, huggingface: [] },
-          200,
-          cors
-        );
-      }
-
-      const generationLimit = Number(env.RATE_LIMIT_PER_MIN) || 20;
-
-      // ----- التشكيل -----
-      if (path === "/api/diacritize" && request.method === "POST") {
-        if (isRateLimited(request, "gen", generationLimit)) {
-          throw new AppError("طلبات كثيرة. انتظر دقيقة ثم حاول.", "rate_limited", 429);
-        }
-        return await handleDiacritize(request, env, serverGeminiKeys, cors);
-      }
-
-      // ----- التوليد / التحويل / الاستنساخ -----
-      if (path === "/api/voice" && request.method === "POST") {
-        if (isRateLimited(request, "gen", generationLimit)) {
-          throw new AppError("طلبات كثيرة. انتظر دقيقة ثم حاول.", "rate_limited", 429);
-        }
-        return await handleVoiceRoute(request, env, serverGeminiKeys, serverElevenKeys, customElevenKeys, cors);
-      }
-
-      return new Response("Not Found", { status: 404, headers: cors });
-    } catch (err) {
-      return errorResponse(err, cors);
     }
-  },
-};
 
-// ---------------------------------------------------------------------
-// مسار المعاينة الخارجية (ElevenLabs فقط)
-// ---------------------------------------------------------------------
-async function handlePreviewProxy(url, cors) {
-  const targetRaw = (url.searchParams.get("url") || "").trim();
-  if (!targetRaw) throw new AppError("رابط المعاينة مفقود", "bad_input", 400);
-
-  let target;
-  try {
-    target = new URL(targetRaw);
-  } catch (_) {
-    throw new AppError("رابط المعاينة غير صالح", "bad_input", 400);
-  }
-
-  const host = target.hostname;
-  const isElevenHost = host === "elevenlabs.io" || host.endsWith(".elevenlabs.io");
-  // معاينات ElevenLabs الرسمية تُخزَّن في حاويات eleven-public-* فقط
-  const isElevenBucket = host === "storage.googleapis.com" && target.pathname.startsWith("/eleven-public-");
-  if (target.protocol !== "https:" || !(isElevenHost || isElevenBucket)) {
-    throw new AppError("نطاق رابط المعاينة غير مسموح به", "forbidden_origin", 403);
-  }
-
-  try {
-    const upstream = await withTimeout(20_000, (signal) => fetch(target.toString(), { signal }));
-    if (!upstream.ok) {
-      throw new AppError(`تعذر جلب ملف المعاينة (${upstream.status})`, "busy", 502);
+    if (url.pathname === "/api/preview" && request.method === "GET") {
+      const voice = (url.searchParams.get("voice") || "").trim();
+      if (voice && !voice.startsWith("el:") && !voice.startsWith("hf:") && !voice.startsWith("bark:") && !voice.startsWith("cosy:") && !voice.startsWith("f5:")) {
+        return Response.redirect(`${url.origin}/previews/${encodeURIComponent(voice)}.wav`, 302);
+      }
+      return new Response(
+        JSON.stringify({ error: "تم إيقاف التوليد المباشر للمعاينة لتوفير رصيد المفاتيح." }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
     }
-    const declared = Number(upstream.headers.get("content-length") || 0);
-    if (declared > 5 * 1024 * 1024) {
-      throw new AppError("ملف المعاينة كبير جداً", "too_large", 413);
-    }
-    const audioBuf = await upstream.arrayBuffer();
-    if (audioBuf.byteLength > 5 * 1024 * 1024) {
-      throw new AppError("ملف المعاينة كبير جداً", "too_large", 413);
-    }
-    return new Response(audioBuf, {
-      status: 200,
-      headers: {
-        ...cors,
-        "Content-Type": detectAudioMime(audioBuf, upstream.headers.get("content-type") || "audio/mpeg"),
-        "Cache-Control": "public, max-age=31536000, immutable",
-      },
-    });
-  } catch (err) {
-    if (err instanceof AppError) throw err;
-    throw new AppError("فشل جلب المعاينة", err?.isTimeout ? "timeout" : "busy", 502, String(err?.message || err));
-  }
-}
 
-// ---------------------------------------------------------------------
-// التشكيل (Gemini نصي)
-// ---------------------------------------------------------------------
-async function handleDiacritize(request, env, geminiKeys, cors) {
-  const body = await request.json().catch(() => {
-    throw new AppError("البيانات المرسلة غير صالحة.", "bad_input", 400);
-  });
-  const rawText = String(body?.text || "").trim();
-  const mode = body?.mode === "full" ? "full" : "essential";
+    if (url.pathname === "/api/diacritize" && request.method === "POST") {
+      try {
+        const body = await request.json();
+        const rawText = (body.text || "").trim();
+        const mode = body.mode === "full" ? "full" : "essential";
 
-  if (!rawText) throw new AppError("النص فارغ", "bad_input", 400);
-  const limit = Math.max(getMaxTextChars(env), 6000);
-  if (rawText.length > limit) {
-    throw new AppError(`النص طويل جداً للتشكيل. الحد الأقصى ${limit} حرفاً.`, "too_large", 413);
-  }
+        if (!rawText) {
+          return new Response(
+            JSON.stringify({ error: "النص فارغ" }),
+            { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
 
-  const modeRules =
-    mode === "full"
-      ? `المطلوب الآن: [ضبط النطق ومخارج الحروف بالكامل]
+        if (serverGeminiKeys.length === 0) {
+          return new Response(
+            JSON.stringify({ error: "لم يتم ضبط مفاتيح Gemini في السيرفر" }),
+            { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        const modeRules = mode === "full"
+          ? `المطلوب الآن: [ضبط النطق ومخارج الحروف بالكامل]
 1. ضع الحركات (فتحة، ضمة، كسرة، سكون، شدة) على **كل حرف في كل كلمة** بدون استثناء، لضبط مخارج الحروف بدقة عالية.
 2. سكّن الحرف الأخير من الكلمة عند الوقف أو في الكلمات المحكية (مثل: بَيْتْ، مَرْحَباً، سَعِيدْ).
 3. لا تضع تنويناً إلا في الكلمات التي يُنطق فيها التنوين فعلاً في الكلام اليومي (مثل: جِدّاً، طَبْعاً، فِعْلاً).
@@ -369,7 +271,7 @@ async function handleDiacritize(request, env, geminiKeys, cors) {
 مثال على النتيجة المطلوبة في هذا الوضع:
 النص الأصلي: "قرأت كتب كثيره والوضع ممتاز جدا"
 النتيجة: "قَرَأْتْ كُتُبْ كَثِيرَهْ، وَالْوَضْعْ مُمْتَازْ جِدّاً."`
-      : `المطلوب الآن: [التشكيل الضروري فقط - خفيف جداً]
+          : `المطلوب الآن: [التشكيل الضروري فقط - خفيف جداً]
 1. اترك 85% إلى 90% من الكلمات **بدون أي تشكيل نهائياً**.
 2. ضع حركة أو شدة **فقط** على الكلمة التي قد تُقرأ خطأ تماماً لو تُركت بدون تشكيل (مثل التمييز بين: كُتُب / كَتَب، أو مِن / مَن، أو عِلْم / عَلَم)، وأضف التنوين المتعارف عليه فقط للكلمات اليومية (مثل: جداً، طبعاً، فعلاً، دائماً).
 3. لا تضع حركات على أواخر الكلمات ولا تشكّل الحروف الواضحة.
@@ -378,143 +280,178 @@ async function handleDiacritize(request, env, geminiKeys, cors) {
 النص الأصلي: "قرأت كتب كثيره والوضع ممتاز جدا"
 النتيجة: "قرأت كُتُب كثيره، والوضع ممتاز جداً."`;
 
-  const systemInstruction = `أنت خبير لغوي ومخرج صوتي عربي.
+        const systemInstruction = `أنت خبير لغوي ومخرج صوتي عربي.
 ${modeRules}
 
 قواعد صارمة إلزامية للوضعين:
 - ممنوع منعاً باتاً تصحيح أي خطأ إملائي أو تبديل أي حرف (مثلاً لو كتب المستخدم "كثيره" بالهاء أو كلمة عامية بحروف معينة اترك حروفها كما هي تماماً بدون تعديل!).
 - أضف علامات الترقيم المناسبة (، . ؟ !) فقط عند الحاجة لضبط وقفات التنفس.
-- لا تحذف ولا تغيّر ولا تترجم أي وسم بين معقوفين مثل [laugh-long] أو [sigh-sad] أو [whisper] أو [pause-short]، وأبقِ كل وسم في مكانه تماماً.
+- لا تحذف ولا تغيّر ولا تترجم أي وسم بين معقوفين مثل [laugh-long] أو [sigh-sad] أو [whisper]، وأبقِ كل وسم في مكانه تماماً.
 - أعد النص الناتج فقط بدون أي مقدمات أو شروحات أو علامات تنصيص.`;
 
-  const textModel = String(env.GEMINI_TEXT_MODEL || "").trim() || "gemini-3.5-flash-lite";
+        const textModel = env.GEMINI_TEXT_MODEL || "gemini-3.5-flash-lite";
+        let lastErr = "تعذر تشكيل النص";
+        for (const apiKey of serverGeminiKeys) {
+          try {
+            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${textModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  const formatted = await callWithKeys("gemini", geminiKeys, (apiKey) =>
-    withTimeout(30_000, async (signal) => {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(textModel)}:generateContent`,
-        {
-          method: "POST",
-          signal,
-          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: `${systemInstruction}\n\nالنص:\n${rawText}` }] }],
-            generationConfig: { temperature: 0.1 },
-          }),
+            const res = await fetch(endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: `${systemInstruction}\n\nالنص:\n${rawText}` }] }],
+                generationConfig: {
+                  temperature: 0.1,
+                },
+              }),
+            });
+
+            if (!res.ok) {
+              const errData = await res.json().catch(() => ({}));
+              lastErr = errData.error?.message || `خطأ Gemini (${res.status})`;
+              continue;
+            }
+
+            const data = await res.json();
+            const formattedText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (formattedText && formattedText.trim()) {
+              return new Response(
+                JSON.stringify({ text: formattedText.trim() }),
+                { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+              );
+            }
+          } catch (e) {
+            lastErr = e.message;
+          }
         }
-      );
-      if (!res.ok) {
-        const err = await readGeminiError(res);
-        throw providerError(classifyGemini(err), err.message || err.apiStatus, "Gemini");
+
+        return new Response(
+          JSON.stringify({ error: lastErr }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      } catch (err) {
+        return new Response(
+          JSON.stringify({ error: err.message }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
       }
-      const data = await res.json();
-      const parts = data?.candidates?.[0]?.content?.parts || [];
-      const out = parts
-        .map((p) => (typeof p?.text === "string" ? p.text : ""))
-        .join("")
-        .trim();
-      if (!out) throw providerError("busy", "رد فارغ من Gemini", "Gemini");
-      return out;
-    })
-  );
-
-  return json({ text: formatted }, 200, cors);
-}
-
-// ---------------------------------------------------------------------
-// /api/voice : توليد صوت من نص، أو تحويل صوت، أو استنساخ
-// ---------------------------------------------------------------------
-async function handleVoiceRoute(request, env, serverGeminiKeys, serverElevenKeys, customElevenKeys, cors) {
-  const mergedEnv = {
-    ...env,
-    ALL_ELEVEN_KEYS: [...new Set([...customElevenKeys, ...serverElevenKeys])],
-    ALL_GEMINI_KEYS: [...new Set(serverGeminiKeys)],
-  };
-
-  const contentType = request.headers.get("content-type") || "";
-  const audioHeaders = (buffer, fallback) => ({
-    ...cors,
-    "Content-Type": detectAudioMime(buffer, fallback),
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-  });
-
-  if (contentType.includes("multipart/form-data")) {
-    const limit = maxUploadBytes(env);
-    const declared = Number(request.headers.get("content-length") || 0);
-    if (declared > limit + 1024 * 1024) {
-      throw new AppError("حجم الملف المرفوع كبير جداً.", "too_large", 413);
     }
 
-    const formData = await request.formData();
-    const audioFile = formData.get("audio");
-    const refAudioFile = formData.get("referenceAudio");
-    const targetVoice = String(formData.get("voice") || "Charon");
-    const styleInstruction = String(formData.get("style") || "");
-    const dialect = String(formData.get("dialect") || "");
-    const cloneText = formData.get("text");
+    if (url.pathname === "/api/voice" && request.method === "POST") {
+      try {
+        const mergedEnv = {
+          ...env,
+          ALL_ELEVEN_KEYS: [...new Set([...customElevenKeys, ...serverElevenKeys])],
+          ALL_GEMINI_KEYS: [...new Set(serverGeminiKeys)],
+          HF_TOKEN: serverHfKeys[0] || env.HF_TOKEN,
+        };
 
-    const hasFile = (f) => f && typeof f !== "string" && typeof f.arrayBuffer === "function";
-    if (!hasFile(audioFile) && !hasFile(refAudioFile)) {
-      throw new AppError("يرجى إرفاق ملف صوتي أو عينة مرجعية", "bad_input", 400);
+        const contentType = request.headers.get("content-type") || "";
+
+        if (contentType.includes("multipart/form-data")) {
+          const formData = await request.formData();
+          const audioFile = formData.get("audio");
+          const refAudioFile = formData.get("referenceAudio");
+          const targetVoice = formData.get("voice") || "Charon";
+          const styleInstruction = formData.get("style") || "";
+          const cloneText = formData.get("text") || "";
+
+          if (!audioFile && !refAudioFile) {
+            return new Response(
+              JSON.stringify({ error: "يرجى إرفاق ملف صوتي أو عينة مرجعية" }),
+              { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
+          }
+
+          const audioBytes =
+            audioFile && typeof audioFile.arrayBuffer === "function"
+              ? await audioFile.arrayBuffer()
+              : new ArrayBuffer(0);
+
+          if (refAudioFile && typeof refAudioFile.arrayBuffer === "function") {
+            const refBytes = await refAudioFile.arrayBuffer();
+            const clonedAudio = await handleVoiceClone({
+              sourceBytes: audioBytes,
+              sourceMime: (audioFile && typeof audioFile !== "string" && audioFile.type) || "audio/webm",
+              refBytes,
+              refMime: refAudioFile.type || "audio/webm",
+              textToSpeak: typeof cloneText === "string" ? cloneText : "",
+              env: mergedEnv,
+            });
+            const outMime = detectAudioMime(clonedAudio, "audio/mpeg");
+            return new Response(clonedAudio, {
+              status: 200,
+              headers: { ...corsHeaders, "Content-Type": outMime },
+            });
+          }
+
+          const { audioBuffer: outAudio, transcribedText } = await handleVoiceTransform({
+            audioBytes,
+            mimeType: (audioFile && typeof audioFile !== "string" && audioFile.type) || "audio/webm",
+            targetVoice,
+            styleInstruction,
+            env: mergedEnv,
+          });
+
+          const outMime = detectAudioMime(
+            outAudio,
+            targetVoice.startsWith("el:") ? "audio/mpeg" : "audio/wav"
+          );
+          const responseHeaders = { ...corsHeaders, "Content-Type": outMime };
+          if (transcribedText) {
+            try {
+              responseHeaders["X-Transcribed-Text"] = encodeURIComponent(transcribedText.slice(0, 1500));
+            } catch (_) {}
+          }
+          return new Response(outAudio, {
+            status: 200,
+            headers: responseHeaders,
+          });
+        }
+
+        const body = await request.json();
+        const textToSpeak = body.text || (body.payload && body.payload.inputs) || "مرحباً بك";
+        const voiceName = body.voice || "Charon";
+        const stylePrompt = body.style || "";
+
+        const audioBuffer = await handleTextToSpeech(textToSpeak, voiceName, stylePrompt, mergedEnv);
+        const outMime = detectAudioMime(
+          audioBuffer,
+          voiceName.startsWith("el:") ? "audio/mpeg" : "audio/wav"
+        );
+
+        return new Response(audioBuffer, {
+          status: 200,
+          headers: { ...corsHeaders, "Content-Type": outMime },
+        });
+      } catch (err) {
+        return new Response(
+          JSON.stringify({ error: "تعذر معالجة الصوت", details: err.message }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
     }
 
-    const audioBytes = hasFile(audioFile) ? await audioFile.arrayBuffer() : new ArrayBuffer(0);
-    if (audioBytes.byteLength > limit) throw new AppError("الملف الصوتي كبير جداً.", "too_large", 413);
-
-    if (hasFile(refAudioFile)) {
-      const refBytes = await refAudioFile.arrayBuffer();
-      if (refBytes.byteLength > limit) throw new AppError("العينة المرجعية كبيرة جداً.", "too_large", 413);
-
-      const cloned = await handleVoiceClone({
-        sourceBytes: audioBytes,
-        sourceMime: (hasFile(audioFile) && audioFile.type) || "audio/webm",
-        refBytes,
-        refMime: refAudioFile.type || "audio/webm",
-        textToSpeak: typeof cloneText === "string" ? cloneText : "",
-        env: mergedEnv,
-      });
-      return new Response(cloned, { status: 200, headers: audioHeaders(cloned, "audio/mpeg") });
-    }
-
-    const out = await handleVoiceTransform({
-      audioBytes,
-      mimeType: (hasFile(audioFile) && audioFile.type) || "audio/webm",
-      targetVoice,
-      styleInstruction,
-      dialect,
-      env: mergedEnv,
-    });
-    return new Response(out, {
-      status: 200,
-      headers: audioHeaders(out, targetVoice.startsWith("el:") ? "audio/mpeg" : "audio/wav"),
-    });
-  }
-
-  const body = await request.json().catch(() => {
-    throw new AppError("البيانات المرسلة غير صالحة.", "bad_input", 400);
-  });
-  const textToSpeak = String(body?.text ?? body?.payload?.inputs ?? "").trim();
-  if (!textToSpeak) throw new AppError("النص فارغ. اكتب نصاً أولاً.", "bad_input", 400);
-
-  const voiceName = String(body?.voice || "Charon");
-  const stylePrompt = String(body?.style || "");
-  const dialect = String(body?.dialect || "");
-
-  const audioBuffer = await handleTextToSpeech(textToSpeak, voiceName, stylePrompt, mergedEnv, { dialect });
-  return new Response(audioBuffer, {
-    status: 200,
-    headers: audioHeaders(audioBuffer, voiceName.startsWith("el:") ? "audio/mpeg" : "audio/wav"),
-  });
-}
+    return new Response("Not Found", { status: 404, headers: corsHeaders });
+  },
+};
 
 function detectAudioMime(buffer, fallback = "audio/mpeg") {
   if (!buffer || buffer.byteLength < 4) return fallback;
   const bytes = new Uint8Array(buffer, 0, Math.min(12, buffer.byteLength));
-  if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) return "audio/wav";
-  if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) return "audio/ogg";
-  if (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) return "audio/flac";
-  if ((bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) {
+  if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) {
+    return "audio/wav";
+  }
+  if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) {
+    return "audio/ogg";
+  }
+  if (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) {
+    return "audio/flac";
+  }
+  if (
+    (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
+    (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)
+  ) {
     return "audio/mpeg";
   }
   return fallback;
