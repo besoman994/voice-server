@@ -1,6 +1,6 @@
 import { handleTextToSpeech } from "./tts.js";
 
-// تحويل الصوت (Speech-to-Speech): ElevenLabs + Gemini بدقة تفريغ عالية
+// تحويل الصوت (Speech-to-Speech): ElevenLabs + Gemini مع إرجاع النص الملتقط للتصحيح الاختياري
 export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, styleInstruction, env }) {
   if (!audioBytes || audioBytes.byteLength === 0) {
     throw new Error("ملف الصوت المراد تحويله فارغ.");
@@ -9,7 +9,7 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
   const cleanMime = (mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
   const fileExt = extFromMime(cleanMime);
 
-  // 1. إذا كان الصوت المستهدف من ElevenLabs (يبدأ بـ el:) -> استخدام Speech-to-Speech الرسمي
+  // 1. إذا كان الصوت المستهدف من ElevenLabs (يبدأ بـ el:) -> استخدام Speech-to-Speech الرسمي مباشرة
   if (targetVoice && targetVoice.startsWith("el:")) {
     const rawVoiceId = targetVoice.slice(3).trim();
     const elevenKeys = env?.ALL_ELEVEN_KEYS || [
@@ -56,7 +56,7 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
         );
 
         if (res.ok) {
-          return await res.arrayBuffer();
+          return { audioBuffer: await res.arrayBuffer(), transcribedText: null };
         }
 
         const errText = await res.text().catch(() => "");
@@ -78,7 +78,6 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
   }
 
   // 2. إذا كان الصوت المستهدف من Gemini:
-  // تفريغ الصوت حرفياً كما نُطق بدون تصحيح أو تغيير للتذكير/التأنيث ثم توليده بالصوت المستهدف
   const geminiKeys = env?.ALL_GEMINI_KEYS || [
     ...(env?.GEMINI_API_KEYS ? env.GEMINI_API_KEYS.split(",") : []),
     env?.GEMINI_API_KEY,
@@ -94,11 +93,12 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
   const detectedTone = styleInstruction || "";
   let lastGeminiErr = "تعذر تحليل الصوت عبر Gemini";
 
-  const transcribePrompt = `استمع بدقة شديدة إلى التسجيل الصوتي واكتب الكلام المنطوق حرفياً بالضبط.
+  const transcribePrompt = `استمع بدقة شديدة إلى التسجيل الصوتي واكتب الكلام المنطوق حرفياً مع إيقاعه ونبرته.
 قواعد صارمة إلزامية:
-1. ممنوع تصحيح القواعد أو تغيير التذكير والتأنيث أبداً؛ إذا نطق المتحدث "أنا آسفة" بالتاء المربوطة فاكتبها "أنا آسفة" تماماً حتى لو كان صوت المتحدث رجلاً، وإذا نطق "أنا آسف" فاكتبها "أنا آسف".
-2. اكتب الكلمات العامية والمحكية كما سُمعت بالضبط ولا تحوّلها إلى فصحى ولا تبدّل أي كلمة بأخرى.
-3. أعد النص المنطوق فقط بدون أي مقدمات أو شروحات أو علامات تنصيص.`;
+1. انتبه جداً للحرف الأخير والتأنيث/التذكير: إذا نطق المتحدث "أنا آسفة" أو "آسفه" فاكتبها "آسِفَة" بالتشكيل حتى لو كان صوت المتحدث رجلاً، وإذا نطق "أنا آسف" فاكتبها "آسِفْ".
+2. لا تصحح القواعد ولا تبدّل الكلمات العامية إلى فصحى أبداً.
+3. أضف علامات الترقيم (، ... ! ؟) في أماكن وقفات المتحدث وانفعاله ليعكس النص نفس الإيقاع والنبرة.
+4. أعد النص فقط بدون أي مقدمات أو شروحات.`;
 
   for (const apiKey of geminiKeys) {
     try {
@@ -150,7 +150,8 @@ export async function handleVoiceTransform({ audioBytes, mimeType, targetVoice, 
     throw new Error(lastGeminiErr);
   }
 
-  return await handleTextToSpeech(transcribedText, targetVoice, detectedTone, env);
+  const audioBuffer = await handleTextToSpeech(transcribedText, targetVoice, detectedTone, env);
+  return { audioBuffer, transcribedText };
 }
 
 function extFromMime(mime) {
