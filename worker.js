@@ -118,6 +118,7 @@ export default {
         { id: "Umbriel", provider: "gemini", name: "Umbriel", gender: "male", description: "رجل هادئ ومسترخٍ" },
         { id: "Zubenelgenubi", provider: "gemini", name: "Zubenelgenubi", gender: "male", description: "رجل عفوي وطبيعي" },
         { id: "Sadachbia", provider: "gemini", name: "Sadachbia", gender: "male", description: "شاب حيوي وطبيعي" },
+        { id: "Pulcherrima", provider: "gemini", name: "Pulcherrima", gender: "male", description: "رجل معبر وحماسي" },
         { id: "Kore", provider: "gemini", name: "Kore", gender: "female", description: "أنثى دافئة ومتزنة وواضحة" },
         { id: "Aoede", provider: "gemini", name: "Aoede", gender: "female", description: "أنثى ناعمة وعاطفية ورقيقة" },
         { id: "Leda", provider: "gemini", name: "Leda", gender: "female", description: "أنثى هادئة وراقية وطبيعية" },
@@ -128,7 +129,6 @@ export default {
         { id: "Erinome", provider: "gemini", name: "Erinome", gender: "female", description: "أنثى واضحة النطق" },
         { id: "Gacrux", provider: "gemini", name: "Gacrux", gender: "female", description: "أنثى ناضجة ورصينة" },
         { id: "Laomedeia", provider: "gemini", name: "Laomedeia", gender: "female", description: "فتاة مرحة وحيوية" },
-        { id: "Pulcherrima", provider: "gemini", name: "Pulcherrima", gender: "female", description: "أنثى معبرة وحماسية" },
         { id: "Sulafat", provider: "gemini", name: "Sulafat", gender: "female", description: "أنثى دافئة وحنونة" },
         { id: "Vindemiatrix", provider: "gemini", name: "Vindemiatrix", gender: "female", description: "أنثى لطيفة وهادئة" },
       ];
