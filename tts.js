@@ -1,4 +1,4 @@
-// تحويل النص إلى صوت مع دعم الوسوم التعبيرية الرسمية لكل من Gemini 3.1 TTS و ElevenLabs (v2 / v3)
+// تحويل النص إلى صوت مع دعم الوسوم التعبيرية الرسمية وتنفيذ خانة الأسلوب بدقة لكل من Gemini 3.1 و ElevenLabs
 
 export function splitKeys(value) {
   if (!value) return [];
@@ -178,9 +178,22 @@ const GEMINI_TAG_ALIASES = {
   "hmm": "uhm",
 };
 
-function prepareGeminiTtsText(text) {
+function getGeminiStyleTag(stylePrompt) {
+  const s = String(stylePrompt || "").trim();
+  if (!s || /طبيعي|معتدل/.test(s)) return "";
+  if (/حماس|فرح|مبهج/.test(s)) return "[excited]";
+  if (/سخر|تهكم/.test(s)) return "[sarcastic]";
+  if (/همس|خافت/.test(s)) return "[whispering]";
+  if (/غضب|انفعال/.test(s)) return "[shouting]";
+  if (/حزن|شجن|أسى/.test(s)) return "[sigh]";
+  if (/قلق|توتر|متوجس/.test(s)) return "[uhm]";
+  if (/تعب|إرهاق/.test(s)) return "[tired]";
+  return "";
+}
+
+function prepareGeminiTtsText(text, stylePrompt) {
   if (!text) return "";
-  return String(text)
+  const cleaned = String(text)
     .replace(/\[([^\]]+)\]/g, (_, inner) => {
       const key = String(inner || "").trim().toLowerCase().replace(/\s+/g, " ");
       const mapped = GEMINI_TAG_ALIASES[key] || key;
@@ -192,6 +205,12 @@ function prepareGeminiTtsText(text) {
     .replace(/\([^\)]*\)/g, " ")
     .replace(/\s{2,}/g, " ")
     .trim();
+
+  const styleTag = getGeminiStyleTag(stylePrompt);
+  if (styleTag && !cleaned.startsWith("[")) {
+    return `${styleTag} ${cleaned}`;
+  }
+  return cleaned;
 }
 
 // الوسوم التعبيرية الرسمية المدعومة في ElevenLabs v3 (eleven_v3)
@@ -269,11 +288,25 @@ const ELEVEN_PAUSE_MAP_V3 = {
   "pause": "... ",
 };
 
-function prepareElevenLabsTtsPayload(text) {
+function getElevenV3StyleTag(stylePrompt) {
+  const s = String(stylePrompt || "").trim();
+  if (!s || /طبيعي|معتدل/.test(s)) return "";
+  if (/حماس|فرح|مبهج/.test(s)) return "[excited]";
+  if (/حزن|شجن|أسى/.test(s)) return "[sad]";
+  if (/غضب|انفعال/.test(s)) return "[angry]";
+  if (/سخر|تهكم/.test(s)) return "[sarcastic]";
+  if (/همس|خافت/.test(s)) return "[whispers]";
+  if (/قلق|توتر|متوجس/.test(s)) return "[nervous]";
+  if (/هدوء|استرخاء|تأمل/.test(s)) return "[calm]";
+  if (/حنان|دافئ|تعاطف/.test(s)) return "[cheerful]";
+  return "";
+}
+
+function prepareElevenLabsTtsPayload(text, stylePrompt) {
   let hasV3Tags = false;
 
   // تحضير نص eleven_v3 (يقبل وسوم [audio tags] ولا يقبل <break>)
-  const v3Text = String(text || "")
+  let v3Text = String(text || "")
     .replace(/<break\s+time=["']?(\d+(?:\.\d+)?)s["']?\s*\/?>/gi, " ... ")
     .replace(/\[([^\]]+)\]/g, (_, inner) => {
       const key = String(inner || "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -290,6 +323,14 @@ function prepareElevenLabsTtsPayload(text) {
     .replace(/\([^\)]*\)/g, " ")
     .replace(/\s{2,}/g, " ")
     .trim();
+
+  const styleTag = getElevenV3StyleTag(stylePrompt);
+  if (styleTag) {
+    hasV3Tags = true;
+    if (!v3Text.startsWith("[")) {
+      v3Text = `${styleTag} ${v3Text}`;
+    }
+  }
 
   // تحضير نص eleven_multilingual_v2 (يقبل SSML <break time="x.xs" /> ولا يقبل وسوم [tags])
   const v2WithBreaks = String(text || "")
@@ -335,10 +376,9 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
       throw new Error("لم يتم توفير مفتاح ElevenLabs API.");
     }
 
-    const prep = prepareElevenLabsTtsPayload(cleanRawText);
+    const prep = prepareElevenLabsTtsPayload(cleanRawText, promptEmotion);
     const emotionSettings = getElevenLabsEmotionSettings(promptEmotion, cleanRawText);
 
-    // عند وجود وسوم تعبيرية مثل [whispers] أو [laughs] نستخدم eleven_v3 أولاً ثم نرجع لـ v2 عند الحاجة
     const attempts = prep.hasV3Tags
       ? [
           {
@@ -390,7 +430,6 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
             ? `خطأ ElevenLabs (${res.status}): ${info.message}`
             : `خطأ ElevenLabs (${res.status})`;
 
-          // إذا كانت المشكلة في المفتاح أو الرصيد انتقل للمفتاح التالي مباشرة
           if (res.status === 401 || res.status === 402 || res.status === 429) {
             break;
           }
@@ -413,8 +452,7 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     throw new Error("لم يتم ضبط متغير GEMINI_API_KEYS في السيرفر.");
   }
 
-  // تمرير وسوم Gemini 3.1 الرسمية كما هي وحذف أي وسوم غير مدعومة
-  const geminiReadyText = prepareGeminiTtsText(cleanRawText);
+  const geminiReadyText = prepareGeminiTtsText(cleanRawText, promptEmotion);
   const ttsModel =
     (typeof envOrKey === "object" && envOrKey?.GEMINI_TTS_MODEL) ||
     "gemini-3.1-flash-tts-preview";
@@ -424,7 +462,6 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     try {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${ttsModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-      // إرسال النص الصافي + وسوم Gemini الرسمية بدون system_instruction
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -511,22 +548,22 @@ const NATURAL_PROFILE = {
 };
 
 const STYLE_PROFILES = [
-  { key: "دافئة وحنونة",  el: { stability: 0.55, similarity_boost: 0.85, style: 0.25, use_speaker_boost: true } },
-  { key: "حماسية",        el: { stability: 0.45, similarity_boost: 0.85, style: 0.50, use_speaker_boost: true } },
-  { key: "حزينة",         el: { stability: 0.50, similarity_boost: 0.85, style: 0.40, use_speaker_boost: true } },
-  { key: "هادئة ومسترخية", el: { stability: 0.70, similarity_boost: 0.80, style: 0.10, use_speaker_boost: false } },
-  { key: "حازمة",         el: { stability: 0.60, similarity_boost: 0.85, style: 0.30, use_speaker_boost: true } },
-  { key: "قلقة",          el: { stability: 0.45, similarity_boost: 0.80, style: 0.45, use_speaker_boost: true } },
-  { key: "غاضبة",         el: { stability: 0.35, similarity_boost: 0.85, style: 0.65, use_speaker_boost: true } },
-  { key: "ساخرة",         el: { stability: 0.50, similarity_boost: 0.85, style: 0.40, use_speaker_boost: true } },
-  { key: "غامضة",         el: { stability: 0.55, similarity_boost: 0.85, style: 0.40, use_speaker_boost: true } },
-  { key: "همس عاطفي",     el: { stability: 0.50, similarity_boost: 0.80, style: 0.50, use_speaker_boost: false } },
+  { regex: /حنان|دافئ|تعاطف/,  el: { stability: 0.55, similarity_boost: 0.85, style: 0.25, use_speaker_boost: true } },
+  { regex: /حماس|فرح|مبهج/,   el: { stability: 0.45, similarity_boost: 0.85, style: 0.50, use_speaker_boost: true } },
+  { regex: /حزن|شجن|أسى/,    el: { stability: 0.50, similarity_boost: 0.85, style: 0.40, use_speaker_boost: true } },
+  { regex: /هدوء|استرخاء|تأمل/, el: { stability: 0.70, similarity_boost: 0.80, style: 0.10, use_speaker_boost: false } },
+  { regex: /حزم|ثقة|قياد/,    el: { stability: 0.60, similarity_boost: 0.85, style: 0.30, use_speaker_boost: true } },
+  { regex: /قلق|توتر|متوجس/,  el: { stability: 0.45, similarity_boost: 0.80, style: 0.45, use_speaker_boost: true } },
+  { regex: /غضب|انفعال/,      el: { stability: 0.35, similarity_boost: 0.85, style: 0.65, use_speaker_boost: true } },
+  { regex: /سخر|تهكم/,        el: { stability: 0.50, similarity_boost: 0.85, style: 0.40, use_speaker_boost: true } },
+  { regex: /غموض|غامض/,       el: { stability: 0.55, similarity_boost: 0.85, style: 0.40, use_speaker_boost: true } },
+  { regex: /همس|خافت/,        el: { stability: 0.50, similarity_boost: 0.80, style: 0.50, use_speaker_boost: false } },
 ];
 
 function getStyleProfile(emotion) {
   const e = String(emotion || "").trim();
-  if (!e) return NATURAL_PROFILE;
-  const found = STYLE_PROFILES.find((p) => e.includes(p.key));
+  if (!e || /طبيعي|معتدل/.test(e)) return NATURAL_PROFILE;
+  const found = STYLE_PROFILES.find((p) => p.regex.test(e));
   return found || { el: { stability: 0.50, similarity_boost: 0.85, style: 0.30, use_speaker_boost: true } };
 }
 
