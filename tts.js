@@ -1,4 +1,7 @@
-// تحويل النص إلى صوت مع دعم الوسوم التعبيرية الرسمية وتنفيذ خانة الأسلوب بدقة لكل من Gemini 3.1 و ElevenLabs
+// تحويل النص إلى صوت:
+// - عند عدم اختيار لهجة: Gemini 3.1 Flash TTS (مع الوسوم الرسمية)
+// - عند اختيار لهجة عربية: Gemini 2.5 Flash TTS (مع تعليمة اللكنة الحقيقية) + رجوع تلقائي إلى 3.1
+// - ElevenLabs: v2 للوقفات الزمنية <break> و v3 للوسوم التعبيرية
 
 export function splitKeys(value) {
   if (!value) return [];
@@ -178,6 +181,29 @@ const GEMINI_TAG_ALIASES = {
   "hmm": "uhm",
 };
 
+const GEMINI_25_ACCENT_PROMPTS = {
+  syrian: "in a natural, authentic Syrian Damascene Arabic accent",
+  lebanese: "in a natural, authentic Lebanese Beirut Arabic accent",
+  iraqi: "in a natural, authentic Iraqi Baghdadi Arabic accent",
+  egyptian: "in a natural, authentic Egyptian Cairo Arabic accent",
+  gulf: "in a natural, authentic Gulf Arabic accent",
+};
+
+function getGemini25StyleHint(stylePrompt) {
+  const s = String(stylePrompt || "").trim();
+  if (!s || /طبيعي|معتدل/.test(s)) return "";
+  if (/حماس|فرح|مبهج/.test(s)) return "cheerfully and energetically";
+  if (/حزن|شجن|أسى/.test(s)) return "sadly and emotionally";
+  if (/غضب|انفعال/.test(s)) return "angrily and intensely";
+  if (/سخر|تهكم/.test(s)) return "sarcastically";
+  if (/همس|خافت/.test(s)) return "softly in a whisper";
+  if (/قلق|توتر|متوجس/.test(s)) return "nervously and anxiously";
+  if (/هدوء|استرخاء|تأمل/.test(s)) return "calmly and gently";
+  if (/حنان|دافئ|تعاطف/.test(s)) return "warmly and tenderly";
+  if (/حزم|ثقة|قياد/.test(s)) return "confidently and firmly";
+  return "";
+}
+
 function getGeminiStyleTag(stylePrompt) {
   const s = String(stylePrompt || "").trim();
   if (!s || /طبيعي|معتدل/.test(s)) return "";
@@ -305,7 +331,6 @@ function getElevenV3StyleTag(stylePrompt) {
 function prepareElevenLabsTtsPayload(text, stylePrompt) {
   let hasV3Tags = false;
 
-  // تحضير نص eleven_v3 (يقبل وسوم [audio tags] ولا يقبل <break>)
   let v3Text = String(text || "")
     .replace(/<break\s+time=["']?(\d+(?:\.\d+)?)s["']?\s*\/?>/gi, " ... ")
     .replace(/\[([^\]]+)\]/g, (_, inner) => {
@@ -332,7 +357,6 @@ function prepareElevenLabsTtsPayload(text, stylePrompt) {
     }
   }
 
-  // تحضير نص eleven_multilingual_v2 (يقبل SSML <break time="x.xs" /> ولا يقبل وسوم [tags])
   const v2WithBreaks = String(text || "")
     .replace(/\[([^\]]+)\]/g, (_, inner) => {
       const key = String(inner || "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -354,13 +378,14 @@ function prepareElevenLabsTtsPayload(text, stylePrompt) {
   return { hasV3Tags, v3Text, v2Text };
 }
 
-export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey) {
+export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey, dialect = "") {
   const cleanRawText = (text || "").trim();
   if (!cleanRawText) {
     throw new Error("النص المراد تحويله فارغ.");
   }
 
   const promptEmotion = (stylePrompt || "").trim();
+  const normalizedDialect = String(dialect || "").trim().toLowerCase();
 
   // أصوات المحركات الملغاة
   if (voiceName && /^(bark|cosy|f5|hf):/.test(voiceName)) {
@@ -441,7 +466,7 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     throw new Error(lastElevenErr);
   }
 
-  // 2. أصوات Gemini الرسمية (gemini-3.1-flash-tts-preview)
+  // 2. أصوات Gemini الرسمية
   const geminiKeys =
     typeof envOrKey === "string"
       ? [envOrKey]
@@ -452,74 +477,100 @@ export async function handleTextToSpeech(text, voiceName, stylePrompt, envOrKey)
     throw new Error("لم يتم ضبط متغير GEMINI_API_KEYS في السيرفر.");
   }
 
-  const geminiReadyText = prepareGeminiTtsText(cleanRawText, promptEmotion);
-  const ttsModel =
+  const defaultTtsModel =
     (typeof envOrKey === "object" && envOrKey?.GEMINI_TTS_MODEL) ||
     "gemini-3.1-flash-tts-preview";
+  const accentPhrase = GEMINI_25_ACCENT_PROMPTS[normalizedDialect] || "";
+
+  const geminiAttempts = [];
+  if (accentPhrase) {
+    const cleanTextFor25 = convertTagsForSpeech(cleanRawText);
+    const styleHint = getGemini25StyleHint(promptEmotion);
+    const directedText = `Speak ${accentPhrase}${styleHint ? `, ${styleHint}` : ""}: ${cleanTextFor25}`;
+    geminiAttempts.push({
+      model: "gemini-2.5-flash-preview-tts",
+      text: directedText,
+    });
+  }
+  geminiAttempts.push({
+    model: defaultTtsModel,
+    text: prepareGeminiTtsText(cleanRawText, promptEmotion),
+  });
+
+  // توزيع عشوائي للمفاتيح لتجنب الضغط على مفتاح واحد
+  const startIdx = Math.floor(Math.random() * geminiKeys.length);
+  const rotatedKeys = [...geminiKeys.slice(startIdx), ...geminiKeys.slice(0, startIdx)];
 
   let lastGeminiError = "فشل التوليد عبر Gemini";
-  for (const apiKey of geminiKeys) {
-    try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${ttsModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  for (const attempt of geminiAttempts) {
+    for (const apiKey of rotatedKeys) {
+      try {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${attempt.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: geminiReadyText }] }],
-          generationConfig: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName: voiceName || "Charon",
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: attempt.text }] }],
+            generationConfig: {
+              responseModalities: ["AUDIO"],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {
+                    voiceName: voiceName || "Charon",
+                  },
                 },
               },
             },
-          },
-        }),
-      });
+          }),
+        });
 
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        lastGeminiError = errData.error?.message || `خطأ Gemini (${res.status})`;
-        continue;
-      }
-
-      const data = await res.json();
-      const parts = data.candidates?.[0]?.content?.parts || [];
-      const audioPart = parts.find((p) => p?.inlineData?.data);
-      const inlineAudio = audioPart?.inlineData;
-
-      if (inlineAudio && inlineAudio.data) {
-        const rawBuf = base64ToArrayBuffer(inlineAudio.data);
-        const header = new Uint8Array(rawBuf, 0, Math.min(4, rawBuf.byteLength));
-        const isAlreadyWav =
-          String(inlineAudio.mimeType || "").toLowerCase().includes("wav") ||
-          (header.length >= 4 &&
-            header[0] === 0x52 &&
-            header[1] === 0x49 &&
-            header[2] === 0x46 &&
-            header[3] === 0x46);
-
-        if (isAlreadyWav) {
-          return rawBuf;
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          lastGeminiError = errData.error?.message || `خطأ Gemini (${res.status})`;
+          console.error(`Gemini TTS (${attempt.model}) error ${res.status}:`, lastGeminiError);
+          // إذا لم يكن الموديل نفسه متاحاً ننتقل فوراً لمحاولة الموديل الاحتياطي
+          if (res.status === 404) {
+            break;
+          }
+          continue;
         }
 
-        const rateMatch = String(inlineAudio.mimeType || "").match(/rate=(\d+)/i);
-        const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
-        return pcmBufferToWavBuffer(rawBuf, sampleRate || 24000);
+        const data = await res.json();
+        const parts = data.candidates?.[0]?.content?.parts || [];
+        const audioPart = parts.find((p) => p?.inlineData?.data);
+        const inlineAudio = audioPart?.inlineData;
+
+        if (inlineAudio && inlineAudio.data) {
+          const rawBuf = base64ToArrayBuffer(inlineAudio.data);
+          const header = new Uint8Array(rawBuf, 0, Math.min(4, rawBuf.byteLength));
+          const isAlreadyWav =
+            String(inlineAudio.mimeType || "").toLowerCase().includes("wav") ||
+            (header.length >= 4 &&
+              header[0] === 0x52 &&
+              header[1] === 0x49 &&
+              header[2] === 0x46 &&
+              header[3] === 0x46);
+
+          if (isAlreadyWav) {
+            return rawBuf;
+          }
+
+          const rateMatch = String(inlineAudio.mimeType || "").match(/rate=(\d+)/i);
+          const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+          return pcmBufferToWavBuffer(rawBuf, sampleRate || 24000);
+        }
+        lastGeminiError = "لم يُرجع Gemini بيانات صوتية.";
+      } catch (err) {
+        lastGeminiError = err.message;
       }
-      lastGeminiError = "لم يُرجع Gemini بيانات صوتية.";
-    } catch (err) {
-      lastGeminiError = err.message;
     }
   }
 
   throw new Error(lastGeminiError);
 }
 
-// دالة مساعدة لتحويل الوسوم إلى نص طبيعي نظيف لمحرك الاستنساخ المجاني (Chatterbox)
+// دالة مساعدة لتحويل الوسوم إلى نص طبيعي نظيف لمحرك الاستنساخ المجاني (Chatterbox) و Gemini 2.5
 export function convertTagsForSpeech(text) {
   if (!text) return "";
   return String(text)
