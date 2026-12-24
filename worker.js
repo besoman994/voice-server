@@ -511,6 +511,152 @@ ${targetRule}
       }
     }
 
+    if (url.pathname === "/api/chat" && request.method === "POST") {
+      try {
+        const body = await request.json();
+        const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+        const messages = rawMessages
+          .slice(-14)
+          .map((m) => ({
+            role: m?.role === "assistant" ? "assistant" : "user",
+            text: String(m?.text || "").trim().slice(0, 1200),
+          }))
+          .filter((m) => m.text.length > 0);
+
+        if (messages.length === 0) {
+          return new Response(
+            JSON.stringify({ error: "الرسالة فارغة" }),
+            { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        if (serverGeminiKeys.length === 0) {
+          return new Response(
+            JSON.stringify({ error: "لم يتم ضبط مفاتيح Gemini في السيرفر" }),
+            { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        const provider = body.provider === "elevenlabs" ? "elevenlabs" : "gemini";
+        const persona = body.persona && typeof body.persona === "object" ? body.persona : {};
+        const personaName = String(persona.name || "ليلى").trim().slice(0, 40);
+        const personaGender = persona.gender === "male" ? "male" : "female";
+        const personaStyle = String(
+          persona.style || "دافئة، ودودة، مرحة، عفوية، وذكية في الحوار"
+        ).trim().slice(0, 200);
+        const personaDialect = String(persona.dialect || "طبيعية قريبة من القلب").trim().slice(0, 60);
+
+        const allowedTags =
+          provider === "elevenlabs"
+            ? "[pause 0.5s], [pause 1s], [laughs], [chuckles], [giggles], [sighs], [gasp], [whispers], [excited], [sad], [calm], [cheerful], [nervous]"
+            : "[short pause], [medium pause], [long pause], [laughing], [chuckle], [sigh], [gasp], [whispering], [excited], [sarcastic], [tired], [uhm]";
+
+        const genderRule =
+          personaGender === "male"
+            ? "تحدث بصيغة المذكر (أنا رجل/شاب)."
+            : "تحدثي بصيغة المؤنث (أنا أنثى/فتاة).";
+
+        const chatSystemPrompt = `أنتِ/أنت شخصية محادثة ذكية اسمك "${personaName}" داخل دردشة واتساب طبيعية في تطبيق Sylla Voice.
+- ${genderRule}
+- الطابع الشخصي: ${personaStyle}.
+- اللغة/الأسلوب: عربية ${personaDialect} سلسة وعفوية مثل رسائل واتساب الحقيقية.
+- اجعل الرد قصيراً وطبيعياً ومشوقاً (جملة إلى 3 جمل فقط كحد أقصى)، وتفاعل مع مشاعر المستخدم بصدق ولطف ومرح أو اهتمام.
+- التزم بالحدود المحترمة والآمنة (دردشة ودية/رومانسية لطيفة مقبولة بدون أي محتوى جنسي صريح).
+
+أعد الرد بصيغة JSON فقط بدون أي نص خارجها بالشكل التالي:
+{
+  "displayText": "النص النظيف للعرض في فقاعة واتساب بدون أي وسوم [...] إطلاقاً",
+  "speechText": "نفس الرد مدموجاً فيه 1 إلى 3 وسوم تعبيرية رسمية فقط في مواضعها الطبيعية من هذه القائمة: ${allowedTags}",
+  "emotion": "اختر واحداً فقط مما يلي: طبيعي معتدل | حنان وتعاطف دافئ | حماس وفرح مبهج | حزن وشجن مؤثر | هدوء واسترخاء تأملي | قلق وتوتر متوجس | همس عاطفي | سخرية لطيفة"
+}`;
+
+        const transcript = messages
+          .map((m) => `${m.role === "assistant" ? personaName : "المستخدم"}: ${m.text}`)
+          .join("\n");
+
+        const textModel = env.GEMINI_TEXT_MODEL || "gemini-3.5-flash-lite";
+        const rotatedKeys = rotateKeys(serverGeminiKeys);
+        let lastErr = "تعذر توليد الرد";
+
+        for (const apiKey of rotatedKeys) {
+          try {
+            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${textModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+            const res = await withTimeout(15000, (signal) =>
+              fetch(endpoint, {
+                method: "POST",
+                signal,
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  contents: [{ parts: [{ text: `${chatSystemPrompt}\n\nسياق المحادثة:\n${transcript}\n\nرد الآن باسم ${personaName}:` }] }],
+                  generationConfig: {
+                    temperature: 0.85,
+                    responseMimeType: "application/json",
+                  },
+                }),
+              })
+            );
+
+            if (!res.ok) {
+              const errData = await res.json().catch(() => ({}));
+              lastErr = errData.error?.message || `خطأ Gemini (${res.status})`;
+              console.error(`chat error (${res.status}):`, lastErr);
+              continue;
+            }
+
+            const data = await res.json();
+            const rawOut = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+            if (!rawOut) {
+              lastErr = "لم يصل رد من النموذج.";
+              continue;
+            }
+
+            let displayText = "";
+            let speechText = "";
+            let emotion = "طبيعي معتدل";
+
+            try {
+              const cleanedJson = rawOut
+                .replace(/^```json\s*/i, "")
+                .replace(/^```\s*/i, "")
+                .replace(/\s*```$/i, "")
+                .trim();
+              const parsed = JSON.parse(cleanedJson);
+              displayText = String(parsed.displayText || "").replace(/\[[^\]]*\]/g, "").replace(/\s{2,}/g, " ").trim();
+              speechText = String(parsed.speechText || displayText).trim();
+              emotion = String(parsed.emotion || "طبيعي معتدل").trim();
+            } catch (_) {
+              speechText = rawOut;
+              displayText = rawOut.replace(/\[[^\]]*\]/g, "").replace(/\s{2,}/g, " ").trim();
+            }
+
+            if (!displayText) {
+              displayText = speechText.replace(/\[[^\]]*\]/g, "").trim();
+            }
+            if (!displayText) continue;
+
+            return new Response(
+              JSON.stringify({ displayText, speechText, emotion }),
+              { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
+          } catch (e) {
+            lastErr = e.message;
+            console.error("chat exception:", lastErr);
+          }
+        }
+
+        return new Response(
+          JSON.stringify({ error: lastErr }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      } catch (err) {
+        return new Response(
+          JSON.stringify({ error: err.message }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+    }
+
     if (url.pathname === "/api/voice" && request.method === "POST") {
       try {
         const mergedEnv = {
