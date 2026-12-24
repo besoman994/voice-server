@@ -286,7 +286,7 @@ ${modeRules}
 قواعد صارمة إلزامية للوضعين:
 - ممنوع منعاً باتاً تصحيح أي خطأ إملائي أو تبديل أي حرف (مثلاً لو كتب المستخدم "كثيره" بالهاء أو كلمة عامية بحروف معينة اترك حروفها كما هي تماماً بدون تعديل!).
 - أضف علامات الترقيم المناسبة (، . ؟ !) فقط عند الحاجة لضبط وقفات التنفس.
-- لا تحذف ولا تغيّر ولا تترجم أي وسم بين معقوفين مثل [laugh-long] أو [sigh-sad] أو [whisper]، وأبقِ كل وسم في مكانه تماماً.
+- لا تحذف ولا تغيّر ولا تترجم أي وسم بين معقوفين مثل [short pause] أو [laughing] أو [whispers]، وأبقِ كل وسم في مكانه تماماً.
 - أعد النص الناتج فقط بدون أي مقدمات أو شروحات أو علامات تنصيص.`;
 
         const textModel = env.GEMINI_TEXT_MODEL || "gemini-3.5-flash-lite";
@@ -317,6 +317,109 @@ ${modeRules}
             if (formattedText && formattedText.trim()) {
               return new Response(
                 JSON.stringify({ text: formattedText.trim() }),
+                { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+              );
+            }
+          } catch (e) {
+            lastErr = e.message;
+          }
+        }
+
+        return new Response(
+          JSON.stringify({ error: lastErr }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      } catch (err) {
+        return new Response(
+          JSON.stringify({ error: err.message }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+    }
+
+    if (url.pathname === "/api/dialect" && request.method === "POST") {
+      try {
+        const body = await request.json();
+        const rawText = (body.text || "").trim();
+        const dialect = String(body.dialect || "").trim().toLowerCase();
+
+        if (!rawText) {
+          return new Response(
+            JSON.stringify({ error: "النص فارغ" }),
+            { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        const dialectInstructions = {
+          syrian:
+            "حوّل النص إلى اللهجة الشامية السورية الطبيعية اليومية (مثل: شلونك، هلق، بدي، ليش، كتير، شو، منيح، عم، ما بدي، يا زلمة) وبأسلوب سلس ومناسب للإلقاء الصوتي، دون خلطها بالمصرية أو الخليجية أو العراقية.",
+          lebanese:
+            "حوّل النص إلى اللهجة اللبنانية الطبيعية اليومية الراقية (مثل: كيفك، هلّق، بدي، شو، كتير، منيح، مش، عم، عن جد، يلا) وبإيقاع لبناني أصيل يختلف عن السوري، ومناسب للإلقاء الصوتي.",
+          iraqi:
+            "حوّل النص إلى اللهجة العراقية الطبيعية اليومية (مثل: شلونك، هسه، أريد، شنو، كلش، زين، ماكو، هيج، ليش، چا/جا حسب السياق الطبيعي السهل النطق) وبأسلوب واضح ومفهوم للإلقاء الصوتي.",
+          egyptian:
+            "حوّل النص إلى اللهجة المصرية القاهرية الطبيعية اليومية (مثل: إزيك، دلوقتي، عايز، إيه، قوي، كويس، مش، عشان، كده، بجد) وبأسلوب حيوي ومناسب للإلقاء الصوتي.",
+          gulf:
+            "حوّل النص إلى اللهجة الخليجية البيضاء الطبيعية اليومية (مثل: شلونك، الحين، أبي/أبغى، وش، وايد/مرة، زين، ما، عشان، ترى، يا الغالي) وبأسلوب واضح ومناسب للإلقاء الصوتي.",
+          msa:
+            "حوّل النص إلى اللغة العربية الفصحى المعاصرة السهلة والواضحة والمناسبة للتعليق الصوتي.",
+        };
+
+        const targetRule = dialectInstructions[dialect];
+        if (!targetRule) {
+          return new Response(
+            JSON.stringify({ error: "اللهجة المطلوبة غير مدعومة" }),
+            { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        if (serverGeminiKeys.length === 0) {
+          return new Response(
+            JSON.stringify({ error: "لم يتم ضبط مفاتيح Gemini في السيرفر" }),
+            { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        const systemInstruction = `أنت كاتب سيناريو ومحاور عربي خبير باللهجات المحكية والإلقاء الصوتي.
+${targetRule}
+
+قواعد صارمة إلزامية:
+- حافظ على نفس المعنى والرسالة والمشاعر بدقة بدون حذف أفكار أو إضافة جمل من عندك.
+- حافظ على أسماء الأشخاص والمنتجات والعلامات التجارية كما هي (مثل Sylla Voice).
+- حافظ على التذكير والتأنيث كما في النص الأصلي تماماً.
+- لا تحذف ولا تغيّر ولا تترجم أي وسم بين معقوفين مثل [short pause] أو [long pause] أو [laughing] أو [whispers] أو [pause 1s]، وأبقِ كل وسم في مكانه الصحيح.
+- استخدم علامات الترقيم العربية (، . ؟ ! ...) بشكل طبيعي لضبط الإيقاع والوقفات.
+- ضع تشكيلاً خفيفاً جداً فقط على الكلمات العامية التي قد يُخطئ القارئ الصوتي في نطقها.
+- أعد النص الناتج فقط بدون أي مقدمات أو شروحات أو علامات تنصيص.`;
+
+        const textModel = env.GEMINI_TEXT_MODEL || "gemini-3.5-flash-lite";
+        let lastErr = "تعذر تحويل اللهجة";
+        for (const apiKey of serverGeminiKeys) {
+          try {
+            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${textModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+            const res = await fetch(endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: `${systemInstruction}\n\nالنص:\n${rawText}` }] }],
+                generationConfig: {
+                  temperature: 0.3,
+                },
+              }),
+            });
+
+            if (!res.ok) {
+              const errData = await res.json().catch(() => ({}));
+              lastErr = errData.error?.message || `خطأ Gemini (${res.status})`;
+              continue;
+            }
+
+            const data = await res.json();
+            const convertedText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (convertedText && convertedText.trim()) {
+              return new Response(
+                JSON.stringify({ text: convertedText.trim() }),
                 { headers: { ...corsHeaders, "Content-Type": "application/json" } }
               );
             }
