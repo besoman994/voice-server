@@ -1,4 +1,4 @@
-import { handleTextToSpeech } from "./tts.js";
+import { handleTextToSpeech, withTimeout } from "./tts.js";
 import { handleVoiceTransform } from "./voice-changer.js";
 import { handleVoiceClone } from "./voice-cloner.js";
 
@@ -290,21 +290,25 @@ ${modeRules}
 - أعد النص الناتج فقط بدون أي مقدمات أو شروحات أو علامات تنصيص.`;
 
         const textModel = env.GEMINI_TEXT_MODEL || "gemini-3.5-flash-lite";
+        const rotatedKeys = rotateKeys(serverGeminiKeys);
         let lastErr = "تعذر تشكيل النص";
-        for (const apiKey of serverGeminiKeys) {
+        for (const apiKey of rotatedKeys) {
           try {
             const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${textModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-            const res = await fetch(endpoint, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                contents: [{ parts: [{ text: `${systemInstruction}\n\nالنص:\n${rawText}` }] }],
-                generationConfig: {
-                  temperature: 0.1,
-                },
-              }),
-            });
+            const res = await withTimeout(15000, (signal) =>
+              fetch(endpoint, {
+                method: "POST",
+                signal,
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  contents: [{ parts: [{ text: `${systemInstruction}\n\nالنص:\n${rawText}` }] }],
+                  generationConfig: {
+                    temperature: 0.1,
+                  },
+                }),
+              })
+            );
 
             if (!res.ok) {
               const errData = await res.json().catch(() => ({}));
@@ -371,7 +375,7 @@ ${modeRules}
 
           iraqi: `اللهجة المطلوبة: العراقية الحقيقية العفوية 100%.
 أعد صياغة النص بالكامل من الجذور كأنك عراقي يتكلم بشكل يومي، وتخلص نهائياً من تركيب الفصحى!
-استخدم مفردات وتراكيب عراقية أصيلة مثل: شْلونَك، هَسَّه، أريد، شْنو، كُلِّشْ، زِينْ، مَاكو، هِيجْ، لِيشْ، راح، تْسَوّي، گول/كول، شْكَت، دَشوف، خوش.
+استخدم مفردات وتراكيب عراقية أصيلة مثل: شْلونَك، هَسَّه، أريد، شْنو، كُلِّشْ، زِينْ، مَاكو، هِيجْ، لِيشْ، راح، تْسَوّي، كول، شْكَد، دَشوف، خوش.
 مهم جداً: لا تستخدم الحرف الفارسي (چ) أو (گ) نهائياً حتى لا يتعثر محرك الصوت — استخدم حروفاً عربية قياسية فقط (ج أو ك أو ق) مع تشكيل يوضح اللفظ!
 أمثلة حقيقية على التحويل الجذري:
 - قبل: "أين كنت اليوم؟ لقد تأخرت كثيراً وأنا أنتظرك منذ ساعة."
@@ -416,7 +420,7 @@ ${modeRules}
           );
         }
 
-        const systemInstruction = `أنت كاتب حوارات ومخرج صوتي عربي محترف تتقن جميع اللهجات العربية المحكية.
+        const baseInstruction = `أنت كاتب حوارات ومخرج صوتي عربي محترف تتقن جميع اللهجات العربية المحكية.
 ${targetRule}
 
 قواعد صارمة إلزامية:
@@ -429,39 +433,70 @@ ${targetRule}
 7. أعد النص المحوّل فقط بدون أي مقدمات أو شروحات أو علامات تنصيص.`;
 
         const textModel = env.GEMINI_TEXT_MODEL || "gemini-3.5-flash-lite";
+        const rotatedKeys = rotateKeys(serverGeminiKeys);
+        const origNorm = normalizeForCompare(rawText);
         let lastErr = "تعذر تحويل اللهجة";
-        for (const apiKey of serverGeminiKeys) {
+        let fallbackText = "";
+
+        let unchangedRetries = 0;
+        for (const apiKey of rotatedKeys) {
           try {
+            const extraPush =
+              unchangedRetries > 0
+                ? "\nتنبيه حاسم: يجب إعادة صياغة الجملة بالكامل بألفاظ وتراكيب اللهجة المطلوبة، ممنوع إعادة النص الأصلي كما هو!"
+                : "";
             const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${textModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-            const res = await fetch(endpoint, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                contents: [{ parts: [{ text: `${systemInstruction}\n\nالنص:\n${rawText}` }] }],
-                generationConfig: {
-                  temperature: 0.7,
-                },
-              }),
-            });
+            const res = await withTimeout(15000, (signal) =>
+              fetch(endpoint, {
+                method: "POST",
+                signal,
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  contents: [{ parts: [{ text: `${baseInstruction}${extraPush}\n\nالنص:\n${rawText}` }] }],
+                  generationConfig: {
+                    temperature: unchangedRetries > 0 ? 0.65 : 0.55,
+                  },
+                }),
+              })
+            );
 
             if (!res.ok) {
               const errData = await res.json().catch(() => ({}));
               lastErr = errData.error?.message || `خطأ Gemini (${res.status})`;
+              console.error(`dialect error (${res.status}):`, lastErr);
               continue;
             }
 
             const data = await res.json();
-            const convertedText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (convertedText && convertedText.trim()) {
-              return new Response(
-                JSON.stringify({ text: convertedText.trim() }),
-                { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-              );
+            const convertedText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+            if (!convertedText) {
+              lastErr = "لم يُرجع السيرفر نصاً محوّلاً.";
+              continue;
             }
+
+            fallbackText = convertedText;
+            const outNorm = normalizeForCompare(convertedText);
+            if (dialect !== "msa" && origNorm.length > 10 && outNorm === origNorm && unchangedRetries < 2) {
+              unchangedRetries++;
+              continue;
+            }
+
+            return new Response(
+              JSON.stringify({ text: convertedText }),
+              { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
           } catch (e) {
             lastErr = e.message;
+            console.error("dialect exception:", lastErr);
           }
+        }
+
+        if (fallbackText) {
+          return new Response(
+            JSON.stringify({ text: fallbackText }),
+            { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
         }
 
         return new Response(
@@ -574,6 +609,21 @@ ${targetRule}
     return new Response("Not Found", { status: 404, headers: corsHeaders });
   },
 };
+
+function rotateKeys(keys) {
+  if (!Array.isArray(keys) || keys.length <= 1) return keys || [];
+  const start = Math.floor(Math.random() * keys.length);
+  return [...keys.slice(start), ...keys.slice(0, start)];
+}
+
+function normalizeForCompare(text) {
+  return String(text || "")
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/[\u064B-\u065F\u0670]/g, "")
+    .replace(/[،.!?؟…,:;"'()\-]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 function detectAudioMime(buffer, fallback = "audio/mpeg") {
   if (!buffer || buffer.byteLength < 4) return fallback;
