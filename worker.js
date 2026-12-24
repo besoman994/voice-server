@@ -587,8 +587,9 @@ ${targetRule}
         const textToSpeak = body.text || (body.payload && body.payload.inputs) || "مرحباً بك";
         const voiceName = body.voice || "Charon";
         const stylePrompt = body.style || "";
+        const dialect = String(body.dialect || "").trim().toLowerCase();
 
-        const audioBuffer = await handleTextToSpeech(textToSpeak, voiceName, stylePrompt, mergedEnv);
+        const audioBuffer = await handleTextToSpeech(textToSpeak, voiceName, stylePrompt, mergedEnv, dialect);
         const outMime = detectAudioMime(
           audioBuffer,
           voiceName.startsWith("el:") ? "audio/mpeg" : "audio/wav"
